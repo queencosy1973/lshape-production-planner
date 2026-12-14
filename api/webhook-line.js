@@ -249,26 +249,55 @@ module.exports = async function handler(req, res) {
         await replyToLine(replyToken, lineAccessToken, replyLines.join('\n'), cloudCfg);
       }
 
-      // CASE 2: TEXT COMMAND IN GROUP
+      // CASE 2: TEXT COMMAND OR @MENTION IN GROUP
       else if (msg.type === 'text') {
         const text = String(msg.text || '').trim();
-        if (['เช็คแผน', 'สรุปตัวแอล', 'คิวผลิต', 'เช็คคิวผลิต'].includes(text)) {
+        const isMentioned =
+          text.includes('@บอทรับบิล') ||
+          text.toLowerCase().includes('queencosy') ||
+          Boolean(msg.mention && Array.isArray(msg.mention.mentionees) && msg.mention.mentionees.some(m => m.isSelf));
+
+        const isStatusCommand =
+          ['เช็คแผน', 'สรุปตัวแอล', 'คิวผลิต', 'เช็คคิวผลิต'].includes(text) ||
+          text.includes('เช็คแผน') ||
+          text.includes('คิวผลิต') ||
+          text.includes('สรุปตัวแอล');
+
+        const isReadOldFilesAsk =
+          text.includes('อ่านไฟล์') ||
+          text.includes('อ่านบิล') ||
+          text.includes('อ่านลาเบล') ||
+          text.includes('ย้อนหลัง');
+
+        if (isStatusCommand || isMentioned || isReadOldFilesAsk) {
           const allOrders = await PlannerEngine.fetchOrdersFromCloud();
           const pending = allOrders.filter(o => o.status === 'PENDING');
           const pendingL = pending.filter(o => o.is_lshape);
           const approved = allOrders.filter(o => o.status === 'APPROVED');
 
-          const summary = [
-            `📋 สรุปคิววางแผนผลิตโซฟาตัวแอล`,
+          const lines = [
+            `🤖 บอทวางแผนผลิตโซฟาตัวแอลพร้อมทำงานครับ!`,
             `━━━━━━━━━━━━━━`,
-            `⏳ รออนุมัติ (Pending): ${pending.length} รายการ (ตัวแอล ${pendingL.length} / รุ่นอื่น ${pending.length - pendingL.length})`,
-            `✅ อนุมัติลงแผนแล้ว (พร้อมออก Excel): ${approved.length} รายการ`,
-            `━━━━━━━━━━━━━━`,
-            `🔗 เปิดตารางอนุมัติ & โหลด Excel:`,
-            APP_URL
-          ].join('\n');
+            `⏳ คิวรออนุมัติ (Pending): ${pending.length} รายการ (🛋️ ตัวแอล ${pendingL.length} | 📦 รุ่นอื่น ${pending.length - pendingL.length})`,
+            `✅ อนุมัติลงแผนแล้ว: ${approved.length} รายการ`
+          ];
 
-          await replyToLine(replyToken, lineAccessToken, summary, cloudCfg);
+          if (isReadOldFilesAsk || isMentioned) {
+            lines.push(
+              `━━━━━━━━━━━━━━`,
+              `📌 วิธีให้บอทอ่านไฟล์ PDF:`,
+              `• ไฟล์ใหม่ที่ส่งลงกลุ่มตอนนี้ ➔ บอทจะอ่านให้อัตโนมัติทันที (ไม่ต้องแท็กเรียก)`,
+              `• ไฟล์เก่าที่ส่งไว้ก่อนดึงบอทเข้ากลุ่ม ➔ ระบบ LINE ไม่อนุญาตให้บอทย้อนอ่านแชทเก่าครับ ให้กด "Share ส่งไฟล์ซ้ำลงกลุ่ม" หรือเซฟแล้วลากหลายไฟล์พร้อมกันไปวางบนหน้าเว็บได้เลยครับ`
+            );
+          }
+
+          lines.push(
+            `━━━━━━━━━━━━━━`,
+            `🔗 เปิดหน้าเว็บอนุมัติ & โหลด Excel:`,
+            APP_URL
+          );
+
+          await replyToLine(replyToken, lineAccessToken, lines.join('\n'), cloudCfg);
         }
       }
     }
