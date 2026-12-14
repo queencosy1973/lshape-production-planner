@@ -1,0 +1,281 @@
+/**
+ * Vercel Serverless Function: /api/webhook-line
+ * Receives PDF files ("ใบปะหน้าพัสดุ & Packing List.pdf") or Label images
+ * from LINE Group "ส่งลาเบลประจำวัน" (routed via @231xerkm Smart Group Router),
+ * extracts ALL orders via Gemini Native PDF OCR, saves to Pending Queue in Supabase,
+ * and replies in LINE Group with FREE replyToken.
+ */
+const PlannerEngine = require('../planner-engine.js');
+
+const DEFAULT_LINE_CHANNEL_ID = '2012237600';
+const DEFAULT_LINE_CHANNEL_SECRET = '2964f7649d6233a5460a866f21f5b64b';
+const APP_URL = 'https://lshape-production-planner.vercel.app';
+
+async function mintFreshLineAccessToken(cloudCfg = {}) {
+  const clientId = process.env.LINE_CHANNEL_ID || cloudCfg.lineChannelId || DEFAULT_LINE_CHANNEL_ID;
+  const clientSecret = process.env.LINE_CHANNEL_SECRET || cloudCfg.lineChannelSecret || DEFAULT_LINE_CHANNEL_SECRET;
+  if (!clientId || !clientSecret) return '';
+
+  try {
+    const params = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: clientId,
+      client_secret: clientSecret
+    });
+    const res = await fetch('https://api.line.me/v2/oauth/accessToken', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString()
+    });
+    if (!res.ok) return '';
+    const data = await res.json();
+    if (data && data.access_token) {
+      await PlannerEngine.saveCloudConfig({
+        lineChannelId: clientId,
+        lineChannelSecret: clientSecret,
+        lineChannelAccessToken: data.access_token,
+        lineTokenIssuedAt: new Date().toISOString()
+      });
+      return data.access_token;
+    }
+  } catch (e) {
+    console.warn('Auto mint LINE token warning:', e);
+  }
+  return '';
+}
+
+async function resolveLineAccessToken(cloudCfg = {}, forceRefresh = false) {
+  const existing = process.env.LINE_CHANNEL_ACCESS_TOKEN || cloudCfg.lineChannelAccessToken || '';
+  if (existing && !forceRefresh) {
+    if (cloudCfg.lineTokenIssuedAt) {
+      const ageMs = Date.now() - new Date(cloudCfg.lineTokenIssuedAt).getTime();
+      if (ageMs > 25 * 24 * 60 * 60 * 1000) {
+        const refreshed = await mintFreshLineAccessToken(cloudCfg);
+        if (refreshed) return refreshed;
+      }
+    }
+    return existing;
+  }
+  return await mintFreshLineAccessToken(cloudCfg);
+}
+
+async function replyToLine(replyToken, accessToken, textMessage, cloudCfg) {
+  if (!replyToken || !accessToken || !textMessage) return;
+  try {
+    const res = await fetch('https://api.line.me/v2/bot/message/reply', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({
+        replyToken,
+        messages: [{ type: 'text', text: textMessage.slice(0, 4800) }]
+      })
+    });
+    if (res.status === 401) {
+      const freshToken = await resolveLineAccessToken(cloudCfg, true);
+      if (freshToken) {
+        await fetch('https://api.line.me/v2/bot/message/reply', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${freshToken}`
+          },
+          body: JSON.stringify({
+            replyToken,
+            messages: [{ type: 'text', text: textMessage.slice(0, 4800) }]
+          })
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('LINE reply warning:', err);
+  }
+}
+
+module.exports = async function handler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Line-Signature');
+
+  if (req.method === 'OPTIONS') return res.status(200).end();
+
+  if (req.method === 'GET') {
+    return res.status(200).json({
+      ok: true,
+      service: 'QueenCosy L-Shape Sofa Production Planner LINE PDF Webhook',
+      endpoint: '/api/webhook-line',
+      message: 'Webhook พร้อมรับไฟล์ PDF ใบปะหน้าพัสดุจากกลุ่ม LINE (ส่งลาเบลประจำวัน)'
+    });
+  }
+
+  if (req.method !== 'POST') {
+    return res.status(405).json({ ok: false, error: 'Method Not Allowed' });
+  }
+
+  try {
+    const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+    const events = Array.isArray(body.events) ? body.events : [];
+
+    if (events.length === 0) {
+      return res.status(200).json({ ok: true, verified: true });
+    }
+
+    const cloudCfg = await PlannerEngine.fetchCloudConfig();
+    let lineAccessToken = await resolveLineAccessToken(cloudCfg, false);
+    const geminiApiKey = process.env.GEMINI_API_KEY || cloudCfg.geminiApiKey || '';
+    const geminiModel = process.env.GEMINI_MODEL || cloudCfg.geminiModel || 'gemini-flash-latest';
+    const customFabrics = cloudCfg.fabricCodes || PlannerEngine.DEFAULT_FABRIC_CODES;
+
+    for (const event of events) {
+      if (!event || event.type !== 'message' || !event.message) continue;
+
+      const msg = event.message;
+      const replyToken = event.replyToken;
+
+      // CASE 1: PDF FILE OR LABEL IMAGE SENT IN LINE GROUP
+      const isPdfFile = msg.type === 'file' && String(msg.fileName || '').toLowerCase().endsWith('.pdf');
+      const isImageMsg = msg.type === 'image';
+
+      if (isPdfFile || isImageMsg) {
+        if (!lineAccessToken) continue;
+
+        let contentRes = await fetch(`https://api-data.line.me/v2/bot/message/${encodeURIComponent(msg.id)}/content`, {
+          method: 'GET',
+          headers: { 'Authorization': `Bearer ${lineAccessToken}` }
+        });
+
+        if (contentRes.status === 401) {
+          const freshToken = await resolveLineAccessToken(cloudCfg, true);
+          if (freshToken) {
+            lineAccessToken = freshToken;
+            contentRes = await fetch(`https://api-data.line.me/v2/bot/message/${encodeURIComponent(msg.id)}/content`, {
+              method: 'GET',
+              headers: { 'Authorization': `Bearer ${lineAccessToken}` }
+            });
+          }
+        }
+
+        if (!contentRes.ok) {
+          await replyToLine(
+            replyToken,
+            lineAccessToken,
+            `⚠️ ดาวน์โหลดไฟล์จาก LINE ไม่สำเร็จ (HTTP ${contentRes.status}) กรุณาส่งไฟล์อีกครั้งครับ`,
+            cloudCfg
+          );
+          continue;
+        }
+
+        const mimeType = isPdfFile
+          ? 'application/pdf'
+          : (contentRes.headers.get('content-type') || 'image/jpeg');
+        const arrayBuf = await contentRes.arrayBuffer();
+        const base64Data = Buffer.from(arrayBuf).toString('base64');
+        const sourceFileName = isPdfFile ? (msg.fileName || 'label.pdf') : `LINE_Image_${msg.id}.jpg`;
+
+        let extractedOrders = [];
+        let ocrError = null;
+        try {
+          const result = await PlannerEngine.extractOrdersFromPdfWithGemini(
+            base64Data,
+            mimeType,
+            geminiApiKey,
+            geminiModel,
+            customFabrics
+          );
+          extractedOrders = result.orders || [];
+        } catch (err) {
+          ocrError = err;
+        }
+
+        if (ocrError || extractedOrders.length === 0) {
+          await replyToLine(
+            replyToken,
+            lineAccessToken,
+            `⚠️ อ่านข้อมูลจากไฟล์ "${sourceFileName}" ไม่พบรายการออเดอร์${ocrError ? ` (${ocrError.message.slice(0, 120)})` : ''}\nสามารถลองอัปโหลดซ้ำบนหน้าเว็บได้ที่: ${APP_URL}`,
+            cloudCfg
+          );
+          continue;
+        }
+
+        // Check existing orders in cloud to avoid duplicate entries for the exact same Order ID
+        const existingOrders = await PlannerEngine.fetchOrdersFromCloud();
+        const existingOrderIds = new Set(
+          existingOrders.map(x => String(x.order_id || '').trim().toLowerCase()).filter(Boolean)
+        );
+
+        const toSave = [];
+        let skippedDuplicates = 0;
+        for (const ord of extractedOrders) {
+          const oidLower = String(ord.order_id || '').trim().toLowerCase();
+          if (oidLower && existingOrderIds.has(oidLower)) {
+            skippedDuplicates++;
+            continue;
+          }
+          if (oidLower) existingOrderIds.add(oidLower);
+          ord.source_file = sourceFileName;
+          ord.source_channel = isPdfFile ? 'LINE_PDF' : 'LINE_IMAGE';
+          ord.status = 'PENDING';
+          toSave.push(ord);
+        }
+
+        if (toSave.length > 0) {
+          await PlannerEngine.saveOrdersBatchToCloud(toSave);
+        }
+
+        const lshapeCount = toSave.filter(o => o.is_lshape).length;
+        const otherCount = toSave.length - lshapeCount;
+
+        const previewLines = toSave.slice(0, 8).map((o, idx) => {
+          const tag = o.is_lshape ? `🛋️ ${o.corner}` : `📦 ${o.corner}`;
+          return `${idx + 1}. ${o.customer_display} | ${o.fabric_code} | ${tag}${o.ship_by_display ? ` | ส่งไม่เกิน ${o.ship_by_display}` : ''}`;
+        });
+        if (toSave.length > 8) {
+          previewLines.push(`... และอีก ${toSave.length - 8} รายการ`);
+        }
+
+        const replyLines = [
+          `📄 อ่านไฟล์ "${sourceFileName}" เข้าคิวรออนุมัติแล้ว!`,
+          `━━━━━━━━━━━━━━`,
+          `✅ เพิ่มเข้าคิวใหม่: ${toSave.length} ออเดอร์ (🛋️ ตัวแอล ${lshapeCount} | 📦 รุ่นอื่น ${otherCount})`,
+          skippedDuplicates > 0 ? `ℹ️ ข้ามรายการซ้ำที่มีอยู่แล้ว: ${skippedDuplicates} ออเดอร์` : null,
+          ...previewLines,
+          `━━━━━━━━━━━━━━`,
+          `⏳ กดเลือกอนุมัติ & ส่งออก Excel ได้ที่:`,
+          APP_URL
+        ].filter(Boolean);
+
+        await replyToLine(replyToken, lineAccessToken, replyLines.join('\n'), cloudCfg);
+      }
+
+      // CASE 2: TEXT COMMAND IN GROUP
+      else if (msg.type === 'text') {
+        const text = String(msg.text || '').trim();
+        if (['เช็คแผน', 'สรุปตัวแอล', 'คิวผลิต', 'เช็คคิวผลิต'].includes(text)) {
+          const allOrders = await PlannerEngine.fetchOrdersFromCloud();
+          const pending = allOrders.filter(o => o.status === 'PENDING');
+          const pendingL = pending.filter(o => o.is_lshape);
+          const approved = allOrders.filter(o => o.status === 'APPROVED');
+
+          const summary = [
+            `📋 สรุปคิววางแผนผลิตโซฟาตัวแอล`,
+            `━━━━━━━━━━━━━━`,
+            `⏳ รออนุมัติ (Pending): ${pending.length} รายการ (ตัวแอล ${pendingL.length} / รุ่นอื่น ${pending.length - pendingL.length})`,
+            `✅ อนุมัติลงแผนแล้ว (พร้อมออก Excel): ${approved.length} รายการ`,
+            `━━━━━━━━━━━━━━`,
+            `🔗 เปิดตารางอนุมัติ & โหลด Excel:`,
+            APP_URL
+          ].join('\n');
+
+          await replyToLine(replyToken, lineAccessToken, summary, cloudCfg);
+        }
+      }
+    }
+
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error('L-Shape LINE Webhook Error:', err);
+    return res.status(200).json({ ok: false, error: err.message });
+  }
+};

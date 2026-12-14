@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QueenCosy L-Shape Production Planner — ระบบอ่าน PDF ลาเบล & วางแผนผลิตโซฟาตัวแอล</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Sarabun:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <!-- SheetJS for Excel (.xlsx) Export -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <!-- Supabase JS for Real-time Cloud Sync -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <!-- Hidden Multi-PDF Upload Input -->
+  <input type="file" id="pdf-upload-input" accept="application/pdf,image/*" multiple style="display: none;" onchange="handlePdfFilesSelected(event)">
+
+  <!-- Shared Datalists -->
+  <datalist id="fabric-codes-datalist"></datalist>
+  <datalist id="workers-datalist"></datalist>
+
+  <!-- ========================================== -->
+  <!-- TOP HEADER BAR                             -->
+  <!-- ========================================== -->
+  <header class="app-header no-print">
+    <div class="header-left">
+      <div class="brand-logo">🛋️</div>
+      <div>
+        <h1 class="brand-title">QueenCosy L-Shape Production Planner</h1>
+        <p class="brand-subtitle">ระบบ AI อ่านไฟล์ PDF ใบปะหน้าพัสดุจากกลุ่ม LINE "ส่งลาเบลประจำวัน" &bull; อนุมัติแผนผลิต &bull; ส่งออก Excel</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span id="cloud-status-badge" class="badge badge-indigo">⏳ กำลังเชื่อมต่อ Cloud...</span>
+      <button type="button" class="btn btn-primary" onclick="triggerPdfUpload()">
+        <span>📄</span> อัปโหลดไฟล์ PDF / ลาเบล
+      </button>
+      <button type="button" class="btn btn-outline" id="btn-sync-cloud" onclick="syncFromCloud(false)">
+        <span id="sync-icon">🔄</span> ดึงไฟล์ล่าสุดจาก LINE
+      </button>
+      <button type="button" class="btn btn-outline" onclick="openSettingsModal()">
+        <span>⚙️</span> รหัสผ้า &amp; ทีมช่าง
+      </button>
+    </div>
+  </header>
+
+  <!-- ========================================== -->
+  <!-- MAIN CONTAINER                             -->
+  <!-- ========================================== -->
+  <main class="main-container">
+
+    <!-- Dropzone + Processing Banner -->
+    <div id="pdf-dropzone" class="dropzone-banner no-print">
+      <div class="dropzone-left">
+        <div class="dropzone-icon">🤖</div>
+        <div>
+          <div class="dropzone-title">เชื่อมกลุ่ม LINE <strong>"ส่งลาเบลประจำวัน"</strong> ผ่านบอท <code>@231xerkm</code> อัตโนมัติแล้ว</div>
+          <div class="dropzone-sub">
+            ส่งไฟล์ <strong>PDF ใบปะหน้าพัสดุ &amp; Packing List</strong> ลงกลุ่ม LINE หรือ <strong>ลากไฟล์ PDF มาวางที่นี่</strong> &mdash; AI จะอ่านทุกหน้า แยกโซฟาตัวแอล (แอลซ้าย/แอลขวา) กับรุ่นอื่นที่ปนมาให้ตรวจสอบก่อนอนุมัติออก Excel
+          </div>
+        </div>
+      </div>
+      <div class="dropzone-right">
+        <button type="button" class="btn btn-white-solid" onclick="triggerPdfUpload()">📂 เลือกไฟล์ PDF</button>
+        <button type="button" class="btn btn-glass" onclick="openManualOrderModal()">➕ เพิ่มรายการเอง</button>
+      </div>
+    </div>
+
+    <!-- Scanning Progress Bar -->
+    <div id="scanning-progress-bar" class="scanning-bar no-print" style="display: none;">
+      <span class="spin-icon">⏳</span>
+      <span id="scanning-progress-text">AI กำลังอ่านไฟล์ PDF และจับคู่รหัสผ้า...</span>
+    </div>
+
+    <!-- 4 KPI Cards -->
+    <section class="kpi-grid no-print">
+      <div class="kpi-card kpi-amber" onclick="switchTab('pending')">
+        <div class="kpi-icon">⏳</div>
+        <div class="kpi-body">
+          <div class="kpi-label">รอพนักงานตรวจสอบ / อนุมัติ (Pending)</div>
+          <div class="kpi-value" id="kpi-pending-total">0 รายการ</div>
+          <div class="kpi-sub" id="kpi-pending-breakdown">ตัวแอล 0 &bull; รุ่นอื่นปนมา 0</div>
+        </div>
+      </div>
+      <div class="kpi-card kpi-emerald" onclick="switchTab('approved')">
+        <div class="kpi-icon">✅</div>
+        <div class="kpi-body">
+          <div class="kpi-label">อนุมัติลงแผนผลิตแล้ว (พร้อมออก Excel)</div>
+          <div class="kpi-value" id="kpi-approved-total">0 ตัว</div>
+          <div class="kpi-sub" id="kpi-approved-sub">พร้อมดาวน์โหลด Excel (.xlsx)</div>
+        </div>
+      </div>
+      <div class="kpi-card kpi-indigo">
+        <div class="kpi-icon">📐</div>
+        <div class="kpi-body">
+          <div class="kpi-label">สัดส่วนเข้ามุม (แผนที่อนุมัติ)</div>
+          <div class="kpi-value" id="kpi-corner-split">ซ้าย 0 / ขวา 0</div>
+          <div class="kpi-sub" id="kpi-corner-other">รุ่นอื่น/รอระบุมุม 0</div>
+        </div>
+      </div>
+      <div class="kpi-card kpi-purple">
+        <div class="kpi-icon">🎨</div>
+        <div class="kpi-body">
+          <div class="kpi-label">จำนวนรหัสผ้าที่ใช้ในแผน</div>
+          <div class="kpi-value" id="kpi-fabric-types">0 สี/ผ้า</div>
+          <div class="kpi-sub" id="kpi-top-fabric">ยังไม่มีรายการอนุมัติ</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Navigation Tabs -->
+    <div class="tabs-bar no-print">
+      <button type="button" class="tab-btn active" id="tab-btn-pending" onclick="switchTab('pending')">
+        📥 1. คิวรอตรวจสอบ &amp; อนุมัติ (Pending)
+        <span class="tab-pill" id="tab-pill-pending">0</span>
+      </button>
+      <button type="button" class="tab-btn" id="tab-btn-approved" onclick="switchTab('approved')">
+        📋 2. ตารางแผนผลิตที่อนุมัติแล้ว &amp; ส่งออก Excel
+        <span class="tab-pill tab-pill-green" id="tab-pill-approved">0</span>
+      </button>
+      <button type="button" class="tab-btn" id="tab-btn-rejected" onclick="switchTab('rejected')">
+        🚫 3. รายการที่คัดออก / รุ่นอื่น
+        <span class="tab-pill tab-pill-gray" id="tab-pill-rejected">0</span>
+      </button>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- TAB 1: PENDING APPROVAL QUEUE              -->
+    <!-- ========================================== -->
+    <section id="panel-pending" class="tab-panel active no-print">
+      <div class="panel-card">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <div class="filter-group">
+              <button type="button" class="filter-chip active" data-filter="ALL" onclick="setPendingTypeFilter('ALL')">ทั้งหมด</button>
+              <button type="button" class="filter-chip" data-filter="LSHAPE" onclick="setPendingTypeFilter('LSHAPE')">🛋️ เฉพาะโซฟาตัวแอล</button>
+              <button type="button" class="filter-chip" data-filter="OTHER" onclick="setPendingTypeFilter('OTHER')">📦 รุ่นอื่นที่ปนมา</button>
+            </div>
+            <input type="text" id="pending-search-input" class="search-input" placeholder="🔍 ค้นหาชื่อลูกค้า, จังหวัด, เลขคำสั่งซื้อ, ผ้า..." oninput="renderPendingTable()">
+          </div>
+          <div class="toolbar-right">
+            <button type="button" class="btn btn-success btn-sm" onclick="approveSelectedPending()">
+              ✅ อนุมัติที่ติ๊กเลือก (<span id="selected-pending-count">0</span>)
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="approveAllLShapePending()">
+              🛋️ อนุมัติตัวแอลทั้งหมด
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" style="color: #b91c1c; border-color: #fecaca;" onclick="rejectNonLShapePending()">
+              🚫 คัดรุ่นอื่นออกทั้งหมด
+            </button>
+          </div>
+        </div>
+
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 36px; text-align: center;">
+                  <input type="checkbox" id="pending-select-all" onchange="toggleSelectAllPending(this.checked)">
+                </th>
+                <th style="width: 110px;">สถานะรุ่น</th>
+                <th style="width: 96px;">งานผลิต (ช่าง)</th>
+                <th style="min-width: 185px;">ชื่อ - นามสกุล (จังหวัด)</th>
+                <th style="min-width: 155px;">เลขที่คำสั่งซื้อ</th>
+                <th style="min-width: 175px;">รหัสผ้า</th>
+                <th style="width: 125px;">เข้ามุม</th>
+                <th style="width: 82px;">ช่องทาง</th>
+                <th style="width: 76px;">ขนส่ง</th>
+                <th style="width: 90px;">สั่งวันที่</th>
+                <th style="width: 96px;">ส่งไม่เกิน</th>
+                <th style="width: 78px;">เซลล์</th>
+                <th style="width: 118px; text-align: right;">จัดการ</th>
+              </tr>
+            </thead>
+            <tbody id="pending-tbody">
+              <!-- Rendered dynamically -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 2: APPROVED PLAN & EXCEL EXPORT        -->
+    <!-- ========================================== -->
+    <section id="panel-approved" class="tab-panel">
+      <div class="panel-card">
+        <!-- Plan Header + Export Actions (hidden on print) -->
+        <div class="plan-header-bar no-print">
+          <div class="plan-title-editor">
+            <label for="plan-title-input">📅 หัวข้อตารางแผนผลิต (จะขึ้นเป็นแถวแรกใน Excel และใบพิมพ์):</label>
+            <input type="text" id="plan-title-input" class="plan-title-input" placeholder="เช่น ผลิตจันทร์ที่ 14 ส่งอังคารที่ 15 ธันวาคม 2569" onchange="onPlanTitleChange(this.value)">
+          </div>
+          <div class="plan-export-actions">
+            <button type="button" class="btn btn-emerald" onclick="exportApprovedToExcel()">
+              <span>📊</span> ดาวน์โหลด Excel (.xlsx)
+            </button>
+            <button type="button" class="btn btn-primary" onclick="window.print()">
+              <span>🖨️</span> พิมพ์ใบงาน (A4 แนวนอน)
+            </button>
+            <button type="button" class="btn btn-outline" style="color: #b91c1c;" onclick="clearApprovedBatch()">
+              <span>🧹</span> ล้างแผนเพื่อเริ่มรอบใหม่
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Workload & Fabric Summary Strips (hidden on print) -->
+        <div class="summary-strips no-print">
+          <div class="summary-strip-box">
+            <div class="summary-strip-label">👷 สรุปยอดแยกตามทีมช่าง (งานผลิต):</div>
+            <div id="approved-worker-summary" class="summary-chips"></div>
+          </div>
+          <div class="summary-strip-box">
+            <div class="summary-strip-label">🎨 สรุปยอดแยกตามรหัสผ้า:</div>
+            <div id="approved-fabric-summary" class="summary-chips"></div>
+          </div>
+        </div>
+
+        <!-- Sort & Quick Assign Bar (hidden on print) -->
+        <div class="toolbar no-print" style="border-top: 1px solid var(--border);">
+          <div class="toolbar-left">
+            <span style="font-size: 12.5px; font-weight: 700; color: var(--text-muted);">จัดเรียงตาราง:</span>
+            <button type="button" class="btn btn-outline btn-sm" onclick="sortApprovedBy('worker')">👷 ตามชื่อช่าง (งานผลิต)</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="sortApprovedBy('ship_date')">📅 ตามวันส่งไม่เกิน</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="sortApprovedBy('fabric')">🎨 ตามรหัสผ้า</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="sortApprovedBy('corner')">📐 ตามเข้ามุม (ซ้าย/ขวา)</button>
+          </div>
+          <div class="toolbar-right">
+            <button type="button" class="btn btn-outline btn-sm" onclick="openManualOrderModal('APPROVED')">➕ เพิ่มแถวลงแผนผลิต</button>
+          </div>
+        </div>
+
+        <!-- Printable Official Production Sheet Area -->
+        <div class="print-sheet-wrapper">
+          <div id="print-sheet-title" class="print-only-title"></div>
+          <div class="table-responsive">
+            <table class="data-table production-sheet-table" id="approved-production-table">
+              <thead>
+                <tr class="sheet-banner-row">
+                  <th colspan="2" class="sheet-banner-blank"></th>
+                  <th colspan="3" id="table-plan-title-cell" class="sheet-banner-title">ผลิต...</th>
+                  <th colspan="6" class="sheet-banner-blank"></th>
+                  <th class="no-print sheet-banner-blank"></th>
+                </tr>
+                <tr>
+                  <th style="width: 92px;">งานผลิต</th>
+                  <th style="width: 54px; text-align: center;">ลำดับ</th>
+                  <th style="min-width: 195px;">ชื่อ - นามสกุล</th>
+                  <th style="min-width: 165px;">เลขที่คำสั่งซื้อ</th>
+                  <th style="min-width: 175px;">รหัสผ้า</th>
+                  <th style="width: 105px;">เข้ามุม</th>
+                  <th style="width: 82px;">ช่องทางขาย</th>
+                  <th style="width: 78px;">ส่งขนส่ง</th>
+                  <th style="width: 86px;">สั่งวันที่</th>
+                  <th style="width: 92px;">ส่งไม่เกิน</th>
+                  <th style="width: 76px;">เซลล์</th>
+                  <th class="no-print" style="width: 110px; text-align: right;">จัดการ</th>
+                </tr>
+              </thead>
+              <tbody id="approved-tbody">
+                <!-- Rendered dynamically -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 3: REJECTED / NON-LSHAPE ITEMS         -->
+    <!-- ========================================== -->
+    <section id="panel-rejected" class="tab-panel no-print">
+      <div class="panel-card">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <div style="font-size: 13.5px; font-weight: 700;">🚫 รายการที่คัดออก / ไม่ใช่โซฟาตัวแอล (สามารถกู้คืนกลับเข้าคิวได้)</div>
+          </div>
+          <div class="toolbar-right">
+            <button type="button" class="btn btn-outline btn-sm" style="color: #b91c1c;" onclick="purgeAllRejected()">🗑️ ลบรายการที่คัดออกทั้งหมด</button>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>รุ่นสินค้าใน PDF</th>
+                <th>ชื่อ - นามสกุล</th>
+                <th>เลขที่คำสั่งซื้อ</th>
+                <th>รหัสผ้า / ตัวเลือก</th>
+                <th>ช่องทาง</th>
+                <th>ส่งไม่เกิน</th>
+                <th style="text-align: right;">จัดการ</th>
+              </tr>
+            </thead>
+            <tbody id="rejected-tbody">
+              <!-- Rendered dynamically -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ========================================== -->
+  <!-- MODAL: MANUAL ADD ORDER                    -->
+  <!-- ========================================== -->
+  <div class="modal-overlay no-print" id="modal-manual-order">
+    <div class="modal-card" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3>➕ เพิ่มรายการผลิตโซฟาด้วยตนเอง</h3>
+        <button type="button" class="btn-close" onclick="closeManualOrderModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="manual-target-status" value="PENDING">
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label>👷 งานผลิต (ช่าง)</label>
+            <input type="text" id="manual-worker" class="form-control" list="workers-datalist" placeholder="เช่น ไท, คูมิส, ไซ, ตูช่วย">
+          </div>
+          <div class="form-group">
+            <label>📐 เข้ามุม</label>
+            <select id="manual-corner" class="form-control">
+              <option value="แอลซ้าย">แอลซ้าย</option>
+              <option value="แอลขวา">แอลขวา</option>
+              <option value="แอล (รอระบุซ้าย/ขวา)">แอล (รอระบุซ้าย/ขวา)</option>
+              <option value="รุ่นอื่น (ไม่ใช่ตัวแอล)">รุ่นอื่น (ไม่ใช่ตัวแอล)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>👤 ชื่อ - นามสกุล (และจังหวัด)</label>
+          <input type="text" id="manual-customer" class="form-control" placeholder="เช่น นายสมยศ พรหมภักดี - สกลนคร">
+        </div>
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label>🧾 เลขที่คำสั่งซื้อ</label>
+            <input type="text" id="manual-order-id" class="form-control" placeholder="เช่น 587536177884989116">
+          </div>
+          <div class="form-group">
+            <label>🎨 รหัสผ้า</label>
+            <input type="text" id="manual-fabric" class="form-control" list="fabric-codes-datalist" placeholder="เช่น 736B-02 นาโนเทาเข้ม">
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div class="form-group">
+            <label>🛒 ช่องทางขาย</label>
+            <select id="manual-platform" class="form-control">
+              <option value="TikTok">TikTok</option>
+              <option value="Shopee">Shopee</option>
+              <option value="Lazada">Lazada</option>
+              <option value="เพจ/LINE">เพจ/LINE</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>🚚 ส่งขนส่ง</label>
+            <select id="manual-carrier" class="form-control">
+              <option value="Best">Best</option>
+              <option value="Flash">Flash</option>
+              <option value="J&T">J&T</option>
+              <option value="SPX">SPX</option>
+              <option value="Kerry">Kerry</option>
+              <option value="รถโรงงาน">รถโรงงาน</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>📅 ส่งไม่เกิน</label>
+            <input type="text" id="manual-ship-by" class="form-control" placeholder="เช่น 21 ธค.69">
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label>🗓️ สั่งวันที่ (ถ้ามี)</label>
+            <input type="text" id="manual-order-date" class="form-control" placeholder="เช่น 14 ธค.69">
+          </div>
+          <div class="form-group">
+            <label>🏷️ เซลล์ (ถ้ามี)</label>
+            <input type="text" id="manual-seller" class="form-control" placeholder="">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="closeManualOrderModal()">ยกเลิก</button>
+        <button type="button" class="btn btn-primary" onclick="submitManualOrder()">💾 บันทึกรายการ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- MODAL: FABRIC CODES & WORKERS SETTINGS     -->
+  <!-- ========================================== -->
+  <div class="modal-overlay no-print" id="modal-settings">
+    <div class="modal-card" style="max-width: 680px; max-height: 92vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <h3>⚙️ ตั้งค่ารหัสผ้ามาตรฐาน &amp; รายชื่อช่าง (ซิงค์ Cloud ทุกเครื่อง)</h3>
+        <button type="button" class="btn-close" onclick="closeSettingsModal()">&times;</button>
+      </div>
+      <div class="modal-body" style="overflow-y: auto;">
+        <!-- Workers Section -->
+        <div class="settings-section">
+          <div class="settings-title">1. 👷 รายชื่อทีมช่างผลิต (ช่อง "งานผลิต")</div>
+          <div style="display: flex; gap: 8px; margin-bottom: 10px;">
+            <input type="text" id="new-worker-input" class="form-control" placeholder="พิมพ์ชื่อช่างใหม่ เช่น ช่างเอ, ทีมบี...">
+            <button type="button" class="btn btn-primary btn-sm" style="white-space: nowrap;" onclick="addWorker()">➕ เพิ่มช่าง</button>
+          </div>
+          <div id="settings-workers-list" class="chips-wrap"></div>
+        </div>
+
+        <!-- Fabric Codes Section -->
+        <div class="settings-section" style="margin-bottom: 0;">
+          <div class="settings-title">2. 🎨 ตารางจับคู่รหัสผ้าอัตโนมัติ (AI อ่านคำใน PDF ➔ แปลงเป็นรหัสผ้า)</div>
+          <div class="form-grid-2" style="margin-bottom: 8px;">
+            <input type="text" id="new-fabric-code" class="form-control" placeholder="รหัสผ้าที่จะแสดง เช่น 736B-05 นาโนครีม">
+            <input type="text" id="new-fabric-aliases" class="form-control" placeholder="คำค้นในลาเบล (คั่นด้วย ,) เช่น นาโนครีม, ครีมนาโน">
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" style="margin-bottom: 12px;" onclick="addFabricCode()">➕ เพิ่มรหัสผ้าใหม่</button>
+          <div id="settings-fabrics-list" class="fabrics-list-box"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" onclick="closeSettingsModal()">เสร็จสิ้น</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container no-print"></div>
+
+  <script src="planner-engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
