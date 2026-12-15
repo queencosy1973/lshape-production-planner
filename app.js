@@ -361,12 +361,39 @@ function toggleDailyBatchDrawer() {
   }
 }
 
+function onDailyDropdownChange(val) {
+  setDateFilter(val || 'ALL');
+}
+
+function onDailyCalendarChange(val) {
+  if (!val) {
+    setDateFilter('ALL');
+  } else {
+    setDateFilter(val);
+  }
+}
+
+function selectQuickDate(mode) {
+  const now = new Date();
+  if (mode === 'TODAY') {
+    const todayIso = PlannerEngine.getBangkokDateParts(now.toISOString()).dateIso;
+    setDateFilter(todayIso);
+  } else if (mode === 'YESTERDAY') {
+    const yest = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const yestIso = PlannerEngine.getBangkokDateParts(yest.toISOString()).dateIso;
+    setDateFilter(yestIso);
+  } else {
+    setDateFilter('ALL');
+  }
+}
+
 function renderDailyMonitor() {
-  const pillsEl = document.getElementById('daily-monitor-pills');
+  const selectEl = document.getElementById('daily-date-select');
+  const pickerEl = document.getElementById('daily-date-picker');
   const drawerEl = document.getElementById('daily-batch-drawer');
-  const hintEl = document.getElementById('daily-monitor-active-hint');
+  const summaryEl = document.getElementById('daily-monitor-summary-badge');
   const batchCountEl = document.getElementById('daily-batch-count');
-  if (!pillsEl) return;
+  if (!selectEl) return;
 
   // Group ALL orders by Bangkok received date
   const dayMap = new Map();
@@ -396,7 +423,6 @@ function renderDailyMonitor() {
       bucket.latestTime = info.timeThai;
     }
 
-    // Group PDF/image read rounds by (time minute + source_file)
     const batchKey = `${info.timeThai || '-'}__${o.source_file || 'ไม่ระบุไฟล์'}`;
     if (!bucket.batches.has(batchKey)) {
       bucket.batches.set(batchKey, {
@@ -417,40 +443,49 @@ function renderDailyMonitor() {
   });
 
   const sortedDays = Array.from(dayMap.values()).sort((a, b) => b.dateIso.localeCompare(a.dateIso));
-  const todayIso = PlannerEngine.getBangkokDateParts(new Date().toISOString()).dateIso;
+  const now = new Date();
+  const todayIso = PlannerEngine.getBangkokDateParts(now.toISOString()).dateIso;
+  const yesterdayIso = PlannerEngine.getBangkokDateParts(new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString()).dateIso;
 
-  // Build Daily Pills HTML
+  // Populate scalable Dropdown
   const allTotal = STATE.orders.length;
   const allL = STATE.orders.filter(o => o.is_lshape).length;
-  const pillsHtml = [
-    `<button type="button" class="day-pill ${STATE.selectedDateFilter === 'ALL' ? 'active' : ''}" onclick="setDateFilter('ALL')">
-      <div class="day-pill-top">
-        <span class="day-pill-date">📊 ทุกวันทั้งหมด</span>
-        <span class="day-pill-total">${allTotal}</span>
-      </div>
-      <div class="day-pill-meta">ตัวแอล ${allL} &bull; รุ่นอื่น ${allTotal - allL}</div>
-      <div class="day-pill-time">${sortedDays.length} วันที่มีข้อมูล</div>
-    </button>`
+  const optionsHtml = [
+    `<option value="ALL">📊 ทุกวันทั้งหมด (${allTotal} ออเดอร์ • ${sortedDays.length} วัน)</option>`
   ];
 
   sortedDays.forEach(d => {
-    const isToday = d.dateIso === todayIso;
-    const isActive = STATE.selectedDateFilter === d.dateIso;
-    pillsHtml.push(`
-      <button type="button" class="day-pill ${isActive ? 'active' : ''}" onclick="setDateFilter('${escapeHtml(d.dateIso)}')">
-        <div class="day-pill-top">
-          <span class="day-pill-date">${isToday ? '🟢 วันนี้ ' : '📅 '}${escapeHtml(d.dateThai)}</span>
-          <span class="day-pill-total">${d.total}</span>
-        </div>
-        <div class="day-pill-meta">ตัวแอล ${d.lshape} &bull; รุ่นอื่น ${d.other} &bull; ${d.batches.size} รอบไฟล์</div>
-        <div class="day-pill-time">อ่านล่าสุด ${escapeHtml(d.latestTime || '-')}</div>
-      </button>
-    `);
+    const prefix = d.dateIso === todayIso ? '🟢 วันนี้ ' : (d.dateIso === yesterdayIso ? '📆 เมื่อวาน ' : '📅 ');
+    optionsHtml.push(
+      `<option value="${escapeHtml(d.dateIso)}">${prefix}${escapeHtml(d.dateThai)} — ${d.total} ออเดอร์ (ตัวแอล ${d.lshape} | รุ่นอื่น ${d.other})</option>`
+    );
   });
 
-  pillsEl.innerHTML = pillsHtml.join('');
+  // If user picked a calendar date with 0 orders, include it as an option so dropdown stays in sync
+  if (STATE.selectedDateFilter !== 'ALL' && !dayMap.has(STATE.selectedDateFilter)) {
+    const customThai = PlannerEngine.parseAndFormatThaiShortDate(STATE.selectedDateFilter).shortThai || STATE.selectedDateFilter;
+    optionsHtml.push(
+      `<option value="${escapeHtml(STATE.selectedDateFilter)}">📅 ${escapeHtml(customThai)} — 0 ออเดอร์ (ไม่มีข้อมูล)</option>`
+    );
+  }
 
-  // Collect PDF batches for currently selected date filter (or all days)
+  selectEl.innerHTML = optionsHtml.join('');
+  selectEl.value = STATE.selectedDateFilter;
+
+  // Sync Calendar Date Picker
+  if (pickerEl) {
+    pickerEl.value = STATE.selectedDateFilter === 'ALL' ? '' : STATE.selectedDateFilter;
+  }
+
+  // Highlight active quick button
+  const btnToday = document.getElementById('btn-date-today');
+  const btnYest = document.getElementById('btn-date-yesterday');
+  const btnAll = document.getElementById('btn-date-all');
+  if (btnToday) btnToday.classList.toggle('active-quick', STATE.selectedDateFilter === todayIso);
+  if (btnYest) btnYest.classList.toggle('active-quick', STATE.selectedDateFilter === yesterdayIso);
+  if (btnAll) btnAll.classList.toggle('active-quick', STATE.selectedDateFilter === 'ALL');
+
+  // Collect PDF batches for currently selected date filter
   let activeBatches = [];
   if (STATE.selectedDateFilter === 'ALL') {
     sortedDays.forEach(d => {
@@ -463,14 +498,19 @@ function renderDailyMonitor() {
   activeBatches.sort((a, b) => (b.latestCreated || '').localeCompare(a.latestCreated || ''));
 
   if (batchCountEl) batchCountEl.textContent = String(activeBatches.length);
-  if (hintEl) {
+
+  if (summaryEl) {
     if (STATE.selectedDateFilter === 'ALL') {
-      hintEl.textContent = `แสดงข้อมูลทุกวัน (${allTotal} ออเดอร์)`;
+      const latestDay = sortedDays[0];
+      summaryEl.textContent = `รวม ${allTotal} ออเดอร์ (ตัวแอล ${allL} • รุ่นอื่น ${allTotal - allL})${latestDay ? ` • อ่านล่าสุด ${latestDay.dateThai} ${latestDay.latestTime}` : ''}`;
     } else {
       const fd = dayMap.get(STATE.selectedDateFilter);
-      hintEl.textContent = fd
-        ? `กรองเฉพาะวันที่ ${fd.dateThai} (${fd.total} ออเดอร์ • ${fd.batches.size} รอบไฟล์)`
-        : `กรองวันที่ ${STATE.selectedDateFilter}`;
+      if (fd) {
+        summaryEl.textContent = `${fd.dateThai}: ${fd.total} ออเดอร์ (ตัวแอล ${fd.lshape} • รุ่นอื่น ${fd.other}) • อ่านล่าสุด ${fd.latestTime}`;
+      } else {
+        const customThai = PlannerEngine.parseAndFormatThaiShortDate(STATE.selectedDateFilter).shortThai || STATE.selectedDateFilter;
+        summaryEl.textContent = `${customThai}: ไม่พบออเดอร์ที่บอทอ่านในวันนี้`;
+      }
     }
   }
 

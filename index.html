@@ -110,19 +110,27 @@
       </div>
     </section>
 
-    <!-- Daily Bot Monitor Strip (Check completeness by day & PDF batch) -->
+    <!-- Daily Bot Monitor Strip (Compact Dropdown + Calendar Date Picker) -->
     <section class="daily-monitor-card no-print" id="daily-monitor-section">
-      <div class="daily-monitor-header">
-        <div>
-          <span class="daily-monitor-title">📅 มอนิเตอร์การอ่านบิลรายวัน (คลิกวันที่เพื่อกรองและเช็กความครบถ้วน)</span>
-          <span id="daily-monitor-active-hint" class="daily-monitor-hint">แสดงข้อมูลทุกวัน</span>
+      <div class="daily-monitor-bar">
+        <div class="daily-monitor-controls">
+          <span class="daily-monitor-title">📅 วันที่บอทอ่านบิล:</span>
+          <select id="daily-date-select" class="date-select-control" onchange="onDailyDropdownChange(this.value)">
+            <option value="ALL">📊 ทุกวันทั้งหมด</option>
+          </select>
+          <input type="date" id="daily-date-picker" class="date-picker-control" title="เลือกวันที่จากปฏิทิน" onchange="onDailyCalendarChange(this.value)">
+          <div class="date-quick-btns">
+            <button type="button" class="btn btn-outline btn-xs" id="btn-date-today" onclick="selectQuickDate('TODAY')">วันนี้</button>
+            <button type="button" class="btn btn-outline btn-xs" id="btn-date-yesterday" onclick="selectQuickDate('YESTERDAY')">เมื่อวาน</button>
+            <button type="button" class="btn btn-outline btn-xs" id="btn-date-all" onclick="setDateFilter('ALL')">ทุกวัน</button>
+          </div>
         </div>
-        <button type="button" class="btn btn-outline btn-xs" id="btn-toggle-batch-log" onclick="toggleDailyBatchDrawer()">
-          📂 ดูรอบไฟล์ PDF ที่บอทอ่าน (<span id="daily-batch-count">0</span> รอบ)
-        </button>
-      </div>
-      <div id="daily-monitor-pills" class="daily-monitor-pills">
-        <!-- Rendered dynamically -->
+        <div class="daily-monitor-right">
+          <span id="daily-monitor-summary-badge" class="daily-monitor-hint">กำลังโหลด...</span>
+          <button type="button" class="btn btn-outline btn-xs" id="btn-toggle-batch-log" onclick="toggleDailyBatchDrawer()">
+            📂 ดูรอบไฟล์ PDF (<span id="daily-batch-count">0</span> รอบ)
+          </button>
+        </div>
       </div>
       <div id="daily-batch-drawer" class="daily-batch-drawer" style="display: none;">
         <!-- Rendered dynamically: list of PDF file batches with timestamp & order count -->

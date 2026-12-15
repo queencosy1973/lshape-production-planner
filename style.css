@@ -246,106 +246,95 @@ body {
   margin-top: 2px;
 }
 
-/* Daily Bot Monitor Card */
+/* Daily Bot Monitor Card (Compact Dropdown + Calendar) */
 .daily-monitor-card {
   background: var(--surface);
   border: 1px solid #cbd5e1;
   border-radius: 12px;
-  padding: 12px 14px;
+  padding: 10px 14px;
   margin-bottom: 14px;
   box-shadow: var(--shadow);
 }
 
-.daily-monitor-header {
+.daily-monitor-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+}
+
+.daily-monitor-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.daily-monitor-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .daily-monitor-title {
   font-size: 13.5px;
   font-weight: 800;
   color: #1e293b;
-  margin-right: 8px;
+  white-space: nowrap;
+}
+
+.date-select-control {
+  border: 1.5px solid #818cf8;
+  background: #eef2ff;
+  color: #1e1b4b;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  min-width: 265px;
+  cursor: pointer;
+}
+
+.date-picker-control {
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.date-picker-control:focus,
+.date-select-control:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.date-quick-btns {
+  display: flex;
+  gap: 4px;
+}
+
+.date-quick-btns .btn.active-quick {
+  background: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
 }
 
 .daily-monitor-hint {
   font-size: 12px;
-  font-weight: 600;
-  color: var(--primary);
-  background: #eef2ff;
-  padding: 2px 8px;
-  border-radius: 999px;
-}
-
-.daily-monitor-pills {
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-}
-
-.day-pill {
-  flex-shrink: 0;
-  border: 1.5px solid #cbd5e1;
-  background: #f8fafc;
-  border-radius: 10px;
-  padding: 8px 12px;
-  cursor: pointer;
-  text-align: left;
-  font-family: inherit;
-  transition: all 0.15s ease;
-  min-width: 148px;
-}
-
-.day-pill:hover {
-  border-color: #818cf8;
-  background: #eef2ff;
-}
-
-.day-pill.active {
-  border-color: var(--primary);
-  background: linear-gradient(135deg, #eef2ff, #e0e7ff);
-  box-shadow: 0 3px 10px rgba(79, 70, 229, 0.15);
-}
-
-.day-pill-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 3px;
-}
-
-.day-pill-date {
-  font-size: 13.5px;
-  font-weight: 800;
-  color: #0f172a;
-}
-
-.day-pill-total {
-  font-size: 12px;
-  font-weight: 800;
-  background: var(--primary);
-  color: #ffffff;
-  padding: 1px 7px;
-  border-radius: 999px;
-}
-
-.day-pill-meta {
-  font-size: 11px;
-  color: #475569;
-  font-weight: 600;
-}
-
-.day-pill-time {
-  font-size: 10.5px;
-  color: #059669;
   font-weight: 700;
-  margin-top: 2px;
+  color: #065f46;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  padding: 4px 10px;
+  border-radius: 999px;
 }
 
 .daily-batch-drawer {
