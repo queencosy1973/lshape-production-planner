@@ -7,6 +7,8 @@
 const STATE = {
   activeTab: 'pending',
   pendingTypeFilter: 'ALL',
+  selectedDateFilter: 'ALL', // 'ALL' or 'YYYY-MM-DD' (Bangkok received date)
+  showBatchDrawer: false,
   orders: [],
   selectedPendingIds: new Set(),
   workers: [...PlannerEngine.DEFAULT_WORKERS],
@@ -324,7 +326,178 @@ function refreshDatalists() {
   }
 }
 
+function getOrderReceivedInfo(ord) {
+  if (!ord) return { dateIso: '', dateThai: '-', timeThai: '' };
+  if (ord.received_date_iso && ord.received_date_display) {
+    return {
+      dateIso: ord.received_date_iso,
+      dateThai: ord.received_date_display,
+      timeThai: ord.received_time_display || PlannerEngine.getBangkokDateParts(ord.created_at).timeThai
+    };
+  }
+  return PlannerEngine.getBangkokDateParts(ord.created_at);
+}
+
+function getDateFilteredOrders() {
+  if (!STATE.selectedDateFilter || STATE.selectedDateFilter === 'ALL') {
+    return STATE.orders;
+  }
+  return STATE.orders.filter(o => getOrderReceivedInfo(o).dateIso === STATE.selectedDateFilter);
+}
+
+function setDateFilter(dateIso) {
+  STATE.selectedDateFilter = dateIso || 'ALL';
+  STATE.selectedPendingIds.clear();
+  const selectAllEl = document.getElementById('pending-select-all');
+  if (selectAllEl) selectAllEl.checked = false;
+  renderAll();
+}
+
+function toggleDailyBatchDrawer() {
+  STATE.showBatchDrawer = !STATE.showBatchDrawer;
+  const drawer = document.getElementById('daily-batch-drawer');
+  if (drawer) {
+    drawer.style.display = STATE.showBatchDrawer ? 'grid' : 'none';
+  }
+}
+
+function renderDailyMonitor() {
+  const pillsEl = document.getElementById('daily-monitor-pills');
+  const drawerEl = document.getElementById('daily-batch-drawer');
+  const hintEl = document.getElementById('daily-monitor-active-hint');
+  const batchCountEl = document.getElementById('daily-batch-count');
+  if (!pillsEl) return;
+
+  // Group ALL orders by Bangkok received date
+  const dayMap = new Map();
+  STATE.orders.forEach(o => {
+    const info = getOrderReceivedInfo(o);
+    const key = info.dateIso || 'UNKNOWN';
+    if (!dayMap.has(key)) {
+      dayMap.set(key, {
+        dateIso: key,
+        dateThai: info.dateThai || 'ไม่ระบุวัน',
+        total: 0,
+        lshape: 0,
+        other: 0,
+        latestTime: '',
+        latestCreated: '',
+        batches: new Map()
+      });
+    }
+    const bucket = dayMap.get(key);
+    bucket.total += 1;
+    if (o.is_lshape) bucket.lshape += 1;
+    else bucket.other += 1;
+
+    const cAt = o.created_at || '';
+    if (cAt > bucket.latestCreated) {
+      bucket.latestCreated = cAt;
+      bucket.latestTime = info.timeThai;
+    }
+
+    // Group PDF/image read rounds by (time minute + source_file)
+    const batchKey = `${info.timeThai || '-'}__${o.source_file || 'ไม่ระบุไฟล์'}`;
+    if (!bucket.batches.has(batchKey)) {
+      bucket.batches.set(batchKey, {
+        dateThai: info.dateThai,
+        timeThai: info.timeThai,
+        fileName: o.source_file || 'ไม่ระบุไฟล์',
+        channel: o.source_channel || 'LINE_PDF',
+        total: 0,
+        lshape: 0,
+        other: 0,
+        latestCreated: cAt
+      });
+    }
+    const bItem = bucket.batches.get(batchKey);
+    bItem.total += 1;
+    if (o.is_lshape) bItem.lshape += 1;
+    else bItem.other += 1;
+  });
+
+  const sortedDays = Array.from(dayMap.values()).sort((a, b) => b.dateIso.localeCompare(a.dateIso));
+  const todayIso = PlannerEngine.getBangkokDateParts(new Date().toISOString()).dateIso;
+
+  // Build Daily Pills HTML
+  const allTotal = STATE.orders.length;
+  const allL = STATE.orders.filter(o => o.is_lshape).length;
+  const pillsHtml = [
+    `<button type="button" class="day-pill ${STATE.selectedDateFilter === 'ALL' ? 'active' : ''}" onclick="setDateFilter('ALL')">
+      <div class="day-pill-top">
+        <span class="day-pill-date">📊 ทุกวันทั้งหมด</span>
+        <span class="day-pill-total">${allTotal}</span>
+      </div>
+      <div class="day-pill-meta">ตัวแอล ${allL} &bull; รุ่นอื่น ${allTotal - allL}</div>
+      <div class="day-pill-time">${sortedDays.length} วันที่มีข้อมูล</div>
+    </button>`
+  ];
+
+  sortedDays.forEach(d => {
+    const isToday = d.dateIso === todayIso;
+    const isActive = STATE.selectedDateFilter === d.dateIso;
+    pillsHtml.push(`
+      <button type="button" class="day-pill ${isActive ? 'active' : ''}" onclick="setDateFilter('${escapeHtml(d.dateIso)}')">
+        <div class="day-pill-top">
+          <span class="day-pill-date">${isToday ? '🟢 วันนี้ ' : '📅 '}${escapeHtml(d.dateThai)}</span>
+          <span class="day-pill-total">${d.total}</span>
+        </div>
+        <div class="day-pill-meta">ตัวแอล ${d.lshape} &bull; รุ่นอื่น ${d.other} &bull; ${d.batches.size} รอบไฟล์</div>
+        <div class="day-pill-time">อ่านล่าสุด ${escapeHtml(d.latestTime || '-')}</div>
+      </button>
+    `);
+  });
+
+  pillsEl.innerHTML = pillsHtml.join('');
+
+  // Collect PDF batches for currently selected date filter (or all days)
+  let activeBatches = [];
+  if (STATE.selectedDateFilter === 'ALL') {
+    sortedDays.forEach(d => {
+      activeBatches.push(...Array.from(d.batches.values()));
+    });
+  } else {
+    const foundDay = dayMap.get(STATE.selectedDateFilter);
+    if (foundDay) activeBatches = Array.from(foundDay.batches.values());
+  }
+  activeBatches.sort((a, b) => (b.latestCreated || '').localeCompare(a.latestCreated || ''));
+
+  if (batchCountEl) batchCountEl.textContent = String(activeBatches.length);
+  if (hintEl) {
+    if (STATE.selectedDateFilter === 'ALL') {
+      hintEl.textContent = `แสดงข้อมูลทุกวัน (${allTotal} ออเดอร์)`;
+    } else {
+      const fd = dayMap.get(STATE.selectedDateFilter);
+      hintEl.textContent = fd
+        ? `กรองเฉพาะวันที่ ${fd.dateThai} (${fd.total} ออเดอร์ • ${fd.batches.size} รอบไฟล์)`
+        : `กรองวันที่ ${STATE.selectedDateFilter}`;
+    }
+  }
+
+  if (drawerEl) {
+    drawerEl.style.display = STATE.showBatchDrawer ? 'grid' : 'none';
+    if (activeBatches.length === 0) {
+      drawerEl.innerHTML = `<div style="font-size: 12px; color: var(--text-muted); padding: 6px;">ยังไม่มีประวัติรอบไฟล์ที่อ่านในวันที่เลือก</div>`;
+    } else {
+      drawerEl.innerHTML = activeBatches.map(b => {
+        const chTag = String(b.channel || '').includes('LINE') ? '💬 LINE' : '💻 เว็บ';
+        return `
+          <div class="batch-log-item">
+            <div class="batch-log-top">
+              <span>🕒 ${escapeHtml(b.dateThai)} ${escapeHtml(b.timeThai)}</span>
+              <span class="badge badge-indigo">${b.total} ออเดอร์</span>
+            </div>
+            <div class="batch-log-sub">📄 ${escapeHtml(b.fileName)} (${chTag})</div>
+            <div class="batch-log-sub">🛋️ ตัวแอล ${b.lshape} &bull; 📦 รุ่นอื่น ${b.other}</div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+}
+
 function renderAll() {
+  renderDailyMonitor();
   updateKPIsAndBadges();
   renderPendingTable();
   renderApprovedTable();
@@ -332,12 +505,13 @@ function renderAll() {
 }
 
 function updateKPIsAndBadges() {
-  const pending = STATE.orders.filter(o => o.status === 'PENDING');
+  const scopedOrders = getDateFilteredOrders();
+  const pending = scopedOrders.filter(o => o.status === 'PENDING');
   const pendingL = pending.filter(o => o.is_lshape);
   const pendingOther = pending.length - pendingL.length;
 
-  const approved = STATE.orders.filter(o => o.status === 'APPROVED');
-  const rejected = STATE.orders.filter(o => o.status === 'REJECTED');
+  const approved = scopedOrders.filter(o => o.status === 'APPROVED');
+  const rejected = scopedOrders.filter(o => o.status === 'REJECTED');
 
   const leftCount = approved.filter(o => String(o.corner || '').includes('ซ้าย')).length;
   const rightCount = approved.filter(o => String(o.corner || '').includes('ขวา')).length;
@@ -393,7 +567,7 @@ function renderPendingTable() {
   if (!tbody) return;
 
   const search = (document.getElementById('pending-search-input')?.value || '').trim().toLowerCase();
-  let list = STATE.orders.filter(o => o.status === 'PENDING');
+  let list = getDateFilteredOrders().filter(o => o.status === 'PENDING');
 
   if (STATE.pendingTypeFilter === 'LSHAPE') {
     list = list.filter(o => o.is_lshape);
@@ -410,9 +584,9 @@ function renderPendingTable() {
   if (list.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="13" class="empty-row">
+        <td colspan="14" class="empty-row">
           <div style="font-size: 32px; margin-bottom: 6px;">📭</div>
-          <div style="font-weight: 700; font-size: 15px; color: var(--text);">ยังไม่มีรายการรออนุมัติในหมวดนี้</div>
+          <div style="font-weight: 700; font-size: 15px; color: var(--text);">ยังไม่มีรายการรออนุมัติในหมวด/วันที่เลือก</div>
           <div style="font-size: 12.5px; margin-top: 4px;">ส่งไฟล์ PDF ใบปะหน้าพัสดุในกลุ่ม LINE <strong>"ส่งลาเบลประจำวัน"</strong> หรือกดปุ่ม <strong>"อัปโหลดไฟล์ PDF"</strong> ด้านบนได้เลยครับ</div>
         </td>
       </tr>`;
@@ -426,6 +600,8 @@ function renderPendingTable() {
       : `<span class="badge badge-warning" title="${escapeHtml(o.product_name)}">📦 รุ่นอื่น</span>`;
     const rowClass = o.is_lshape ? '' : 'row-other-model';
     const safeId = escapeHtml(o.id);
+    const rec = getOrderReceivedInfo(o);
+    const srcIcon = String(o.source_channel || '').includes('LINE') ? '💬' : '💻';
 
     return `
       <tr class="${rowClass}">
@@ -433,8 +609,12 @@ function renderPendingTable() {
           <input type="checkbox" ${checked} onchange="toggleSelectPendingRow('${safeId}', this.checked)">
         </td>
         <td>
+          <span class="date-cell-badge">${escapeHtml(rec.dateThai)}</span>
+          <div class="date-cell-time">${srcIcon} ${escapeHtml(rec.timeThai)}</div>
+        </td>
+        <td>
           ${typeBadge}
-          <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px; max-width: 105px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(o.product_name || o.source_file)}">
+          <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px; max-width: 102px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(o.product_name || o.source_file)}">
             ${escapeHtml(o.source_file || o.product_name || '')}
           </div>
         </td>
@@ -485,7 +665,7 @@ function renderApprovedTable() {
   const fabricBox = document.getElementById('approved-fabric-summary');
   if (!tbody) return;
 
-  const list = STATE.orders.filter(o => o.status === 'APPROVED');
+  const list = getDateFilteredOrders().filter(o => o.status === 'APPROVED');
 
   // Summaries
   if (workerBox) {
@@ -515,7 +695,7 @@ function renderApprovedTable() {
   if (list.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="12" class="empty-row">
+        <td colspan="13" class="empty-row">
           <div style="font-size: 32px; margin-bottom: 6px;">📋</div>
           <div style="font-weight: 700; font-size: 15px; color: var(--text);">ยังไม่มีรายการที่อนุมัติในแผนผลิต</div>
           <div style="font-size: 12.5px; margin-top: 4px;">ไปที่แท็บ <strong>"1. คิวรอตรวจสอบ &amp; อนุมัติ"</strong> แล้วกดอนุมัติรายการโซฟาตัวแอลที่ต้องการผลิตครับ</div>
@@ -526,6 +706,7 @@ function renderApprovedTable() {
 
   tbody.innerHTML = list.map((o, idx) => {
     const safeId = escapeHtml(o.id);
+    const rec = getOrderReceivedInfo(o);
     return `
       <tr>
         <td>
@@ -561,6 +742,10 @@ function renderApprovedTable() {
         <td>
           <input type="text" class="cell-input" value="${escapeHtml(o.seller)}" onchange="updateOrderField('${safeId}', 'seller', this.value)">
         </td>
+        <td class="no-print">
+          <span class="date-cell-badge">${escapeHtml(rec.dateThai)}</span>
+          <div class="date-cell-time">${escapeHtml(rec.timeThai)}</div>
+        </td>
         <td class="no-print" style="text-align: right; white-space: nowrap;">
           <button type="button" class="btn btn-outline btn-xs" onclick="moveApprovedRow('${safeId}', -1)" title="เลื่อนขึ้น">↑</button>
           <button type="button" class="btn btn-outline btn-xs" onclick="moveApprovedRow('${safeId}', 1)" title="เลื่อนลง">↓</button>
@@ -574,17 +759,22 @@ function renderApprovedTable() {
 function renderRejectedTable() {
   const tbody = document.getElementById('rejected-tbody');
   if (!tbody) return;
-  const list = STATE.orders.filter(o => o.status === 'REJECTED');
+  const list = getDateFilteredOrders().filter(o => o.status === 'REJECTED');
 
   if (list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-row">ไม่มีรายการที่ถูกคัดออก</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-row">ไม่มีรายการที่ถูกคัดออกในวันที่เลือก</td></tr>`;
     return;
   }
 
   tbody.innerHTML = list.map(o => {
     const safeId = escapeHtml(o.id);
+    const rec = getOrderReceivedInfo(o);
     return `
       <tr>
+        <td>
+          <span class="date-cell-badge">${escapeHtml(rec.dateThai)}</span>
+          <div class="date-cell-time">${escapeHtml(rec.timeThai)}</div>
+        </td>
         <td>
           <span class="badge badge-neutral">${escapeHtml(o.corner)}</span>
           <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">${escapeHtml(o.product_name || '-')}</div>
@@ -659,7 +849,7 @@ function toggleSelectPendingRow(orderId, checked) {
 
 function toggleSelectAllPending(checked) {
   const search = (document.getElementById('pending-search-input')?.value || '').trim().toLowerCase();
-  let list = STATE.orders.filter(o => o.status === 'PENDING');
+  let list = getDateFilteredOrders().filter(o => o.status === 'PENDING');
   if (STATE.pendingTypeFilter === 'LSHAPE') list = list.filter(o => o.is_lshape);
   if (STATE.pendingTypeFilter === 'OTHER') list = list.filter(o => !o.is_lshape);
   if (search) {
@@ -697,9 +887,9 @@ function approveSelectedPending() {
 }
 
 function approveAllLShapePending() {
-  const lshapePending = STATE.orders.filter(o => o.status === 'PENDING' && o.is_lshape);
+  const lshapePending = getDateFilteredOrders().filter(o => o.status === 'PENDING' && o.is_lshape);
   if (lshapePending.length === 0) {
-    showToast('ไม่มีรายการโซฟาตัวแอลที่รออนุมัติในคิวครับ', 'warning');
+    showToast('ไม่มีรายการโซฟาตัวแอลที่รออนุมัติในวันที่เลือกครับ', 'warning');
     return;
   }
   if (!confirm(`ยืนยันอนุมัติ "โซฟาตัวแอล" ทั้งหมด ${lshapePending.length} รายการ เข้าสู่ตารางแผนผลิต?`)) return;
@@ -716,9 +906,9 @@ function approveAllLShapePending() {
 }
 
 function rejectNonLShapePending() {
-  const others = STATE.orders.filter(o => o.status === 'PENDING' && !o.is_lshape);
+  const others = getDateFilteredOrders().filter(o => o.status === 'PENDING' && !o.is_lshape);
   if (others.length === 0) {
-    showToast('ไม่มีรายการรุ่นอื่นปนอยู่ในคิวครับ', 'warning');
+    showToast('ไม่มีรายการรุ่นอื่นปนอยู่ในวันที่เลือกครับ', 'warning');
     return;
   }
   if (!confirm(`ต้องการคัดรายการ "รุ่นอื่นที่ไม่ใช่ตัวแอล" ออกทั้งหมด ${others.length} รายการใช่หรือไม่?`)) return;
@@ -835,7 +1025,7 @@ function exportApprovedToExcel() {
     return;
   }
 
-  const approved = STATE.orders.filter(o => o.status === 'APPROVED');
+  const approved = getDateFilteredOrders().filter(o => o.status === 'APPROVED');
   if (approved.length === 0) {
     showToast('ยังไม่มีรายการที่อนุมัติสำหรับส่งออก Excel ครับ', 'warning');
     return;
@@ -971,6 +1161,9 @@ function submitManualOrder() {
   const ordDateInfo = PlannerEngine.parseAndFormatThaiShortDate(ordDateRaw);
   const rawFabric = document.getElementById('manual-fabric').value.trim();
 
+  const nowIso = new Date().toISOString();
+  const recInfo = PlannerEngine.getBangkokDateParts(nowIso);
+
   const newOrd = {
     id: `ORD-MAN-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
     status: targetStatus,
@@ -992,11 +1185,14 @@ function submitManualOrder() {
     order_date_display: ordDateInfo.shortThai || ordDateRaw,
     ship_by_iso: shipInfo.iso,
     ship_by_display: shipInfo.shortThai || shipRaw,
+    received_date_iso: recInfo.dateIso,
+    received_date_display: recInfo.dateThai,
+    received_time_display: recInfo.timeThai,
     seller: document.getElementById('manual-seller').value.trim(),
     source_file: 'กรอกเองหน้าเว็บ',
     source_channel: 'WEB_MANUAL',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString()
+    created_at: nowIso,
+    updated_at: nowIso
   };
 
   STATE.orders.unshift(newOrd);

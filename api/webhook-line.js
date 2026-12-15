@@ -275,10 +275,18 @@ module.exports = async function handler(req, res) {
           const pendingL = pending.filter(o => o.is_lshape);
           const approved = allOrders.filter(o => o.status === 'APPROVED');
 
+          const todayBkk = PlannerEngine.getBangkokDateParts(new Date().toISOString());
+          const todayOrders = allOrders.filter(o => {
+            const p = PlannerEngine.getBangkokDateParts(o.created_at);
+            return p.dateIso === todayBkk.dateIso;
+          });
+          const todayL = todayOrders.filter(o => o.is_lshape).length;
+
           const lines = [
             `🤖 บอทวางแผนผลิตโซฟาตัวแอลพร้อมทำงานครับ!`,
             `━━━━━━━━━━━━━━`,
-            `⏳ คิวรออนุมัติ (Pending): ${pending.length} รายการ (🛋️ ตัวแอล ${pendingL.length} | 📦 รุ่นอื่น ${pending.length - pendingL.length})`,
+            `📅 วันนี้ (${todayBkk.dateThai}) บอทอ่านเข้าแล้ว: ${todayOrders.length} ออเดอร์ (🛋️ ตัวแอล ${todayL} | 📦 รุ่นอื่น ${todayOrders.length - todayL})`,
+            `⏳ คิวรออนุมัติทั้งหมด (Pending): ${pending.length} รายการ (ตัวแอล ${pendingL.length} | รุ่นอื่น ${pending.length - pendingL.length})`,
             `✅ อนุมัติลงแผนแล้ว: ${approved.length} รายการ`
           ];
 

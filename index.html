@@ -110,6 +110,25 @@
       </div>
     </section>
 
+    <!-- Daily Bot Monitor Strip (Check completeness by day & PDF batch) -->
+    <section class="daily-monitor-card no-print" id="daily-monitor-section">
+      <div class="daily-monitor-header">
+        <div>
+          <span class="daily-monitor-title">📅 มอนิเตอร์การอ่านบิลรายวัน (คลิกวันที่เพื่อกรองและเช็กความครบถ้วน)</span>
+          <span id="daily-monitor-active-hint" class="daily-monitor-hint">แสดงข้อมูลทุกวัน</span>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-toggle-batch-log" onclick="toggleDailyBatchDrawer()">
+          📂 ดูรอบไฟล์ PDF ที่บอทอ่าน (<span id="daily-batch-count">0</span> รอบ)
+        </button>
+      </div>
+      <div id="daily-monitor-pills" class="daily-monitor-pills">
+        <!-- Rendered dynamically -->
+      </div>
+      <div id="daily-batch-drawer" class="daily-batch-drawer" style="display: none;">
+        <!-- Rendered dynamically: list of PDF file batches with timestamp & order count -->
+      </div>
+    </section>
+
     <!-- Main Navigation Tabs -->
     <div class="tabs-bar no-print">
       <button type="button" class="tab-btn active" id="tab-btn-pending" onclick="switchTab('pending')">
@@ -160,8 +179,9 @@
                 <th style="width: 36px; text-align: center;">
                   <input type="checkbox" id="pending-select-all" onchange="toggleSelectAllPending(this.checked)">
                 </th>
-                <th style="width: 110px;">สถานะรุ่น</th>
-                <th style="width: 96px;">งานผลิต (ช่าง)</th>
+                <th style="width: 96px;">📅 วันที่อ่าน</th>
+                <th style="width: 106px;">สถานะรุ่น</th>
+                <th style="width: 94px;">งานผลิต (ช่าง)</th>
                 <th style="min-width: 185px;">ชื่อ - นามสกุล (จังหวัด)</th>
                 <th style="min-width: 155px;">เลขที่คำสั่งซื้อ</th>
                 <th style="min-width: 175px;">รหัสผ้า</th>
@@ -242,7 +262,7 @@
                   <th colspan="2" class="sheet-banner-blank"></th>
                   <th colspan="3" id="table-plan-title-cell" class="sheet-banner-title">ผลิต...</th>
                   <th colspan="6" class="sheet-banner-blank"></th>
-                  <th class="no-print sheet-banner-blank"></th>
+                  <th colspan="2" class="no-print sheet-banner-blank"></th>
                 </tr>
                 <tr>
                   <th style="width: 92px;">งานผลิต</th>
@@ -256,7 +276,8 @@
                   <th style="width: 86px;">สั่งวันที่</th>
                   <th style="width: 92px;">ส่งไม่เกิน</th>
                   <th style="width: 76px;">เซลล์</th>
-                  <th class="no-print" style="width: 110px; text-align: right;">จัดการ</th>
+                  <th class="no-print" style="width: 86px;">📅 วันที่อ่าน</th>
+                  <th class="no-print" style="width: 104px; text-align: right;">จัดการ</th>
                 </tr>
               </thead>
               <tbody id="approved-tbody">
@@ -285,6 +306,7 @@
           <table class="data-table">
             <thead>
               <tr>
+                <th style="width: 102px;">📅 วันที่อ่าน</th>
                 <th>รุ่นสินค้าใน PDF</th>
                 <th>ชื่อ - นามสกุล</th>
                 <th>เลขที่คำสั่งซื้อ</th>

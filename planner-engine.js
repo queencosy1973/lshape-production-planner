@@ -125,6 +125,25 @@
   // 1. DATE & TEXT FORMATTERS (EXACT FORMAT OF QUEEN COSY PRODUCTION SHEET)
   // ===========================================================================
 
+  function getBangkokDateParts(isoStr) {
+    const dt = isoStr ? new Date(isoStr) : new Date();
+    if (isNaN(dt.getTime())) {
+      return { dateIso: '', dateThai: '-', timeThai: '' };
+    }
+    const bkk = new Date(dt.getTime() + 7 * 60 * 60 * 1000);
+    const y = bkk.getUTCFullYear();
+    const m = bkk.getUTCMonth();
+    const d = bkk.getUTCDate();
+    const hh = String(bkk.getUTCHours()).padStart(2, '0');
+    const mm = String(bkk.getUTCMinutes()).padStart(2, '0');
+    const be2 = String(y + 543).slice(-2);
+    return {
+      dateIso: `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+      dateThai: `${d} ${THAI_MONTHS_SHORT[m]}${be2}`,
+      timeThai: `${hh}:${mm} น.`
+    };
+  }
+
   function getDefaultPlanTitle(baseDate) {
     const dt = baseDate ? new Date(baseDate) : new Date();
     const next = new Date(dt.getTime() + 24 * 60 * 60 * 1000);
@@ -449,6 +468,9 @@ ${fabricRef}
     const cleanOrderIdSlug = (orderId || trackingId || `${Date.now()}`).replace(/[^A-Za-z0-9]/g, '').slice(-18);
     const id = meta.id || `ORD-${cleanOrderIdSlug}-${Math.floor(Math.random() * 900 + 100)}`;
 
+    const createdAtIso = meta.created_at || new Date().toISOString();
+    const recInfo = getBangkokDateParts(createdAtIso);
+
     return {
       id,
       status: meta.status || 'PENDING', // PENDING | APPROVED | REJECTED
@@ -470,11 +492,14 @@ ${fabricRef}
       order_date_display: orderDateInfo.shortThai,
       ship_by_iso: shipDateInfo.iso,
       ship_by_display: shipDateInfo.shortThai,
+      received_date_iso: meta.received_date_iso || recInfo.dateIso,
+      received_date_display: meta.received_date_display || recInfo.dateThai,
+      received_time_display: meta.received_time_display || recInfo.timeThai,
       seller: meta.seller || '',
       confidence: o.confidence || 'HIGH',
       source_file: meta.source_file || '',
       source_channel: meta.source_channel || 'LINE_PDF',
-      created_at: meta.created_at || new Date().toISOString(),
+      created_at: createdAtIso,
       updated_at: new Date().toISOString()
     };
   }
@@ -773,6 +798,7 @@ ${fabricRef}
     DEFAULT_GEMINI_MODEL,
     DEFAULT_FABRIC_CODES,
     DEFAULT_WORKERS,
+    getBangkokDateParts,
     getDefaultPlanTitle,
     parseAndFormatThaiShortDate,
     cleanProvinceName,
