@@ -688,6 +688,11 @@ ${fabricRef}
     }
   }
 
+  function mapToDbBatchStatus(appStatus) {
+    // production_batches_status_check only allows PENDING / COMPLETED
+    return appStatus === 'PENDING' ? 'PENDING' : 'COMPLETED';
+  }
+
   async function saveOrderToCloud(orderObj, customUrl, customKey) {
     if (!orderObj || !orderObj.id) return false;
     try {
@@ -695,11 +700,11 @@ ${fabricRef}
         batch_id: `QC_LSHAPE_ORD_${orderObj.id}`,
         batch_name: `${orderObj.customer_display || 'ลูกค้า'} | ${orderObj.fabric_code || ''} (${orderObj.corner || ''})`,
         source: 'QC_LSHAPE_ORDER',
-        status: orderObj.status || 'PENDING',
+        status: mapToDbBatchStatus(orderObj.status || 'PENDING'),
         total_skus: 1,
         total_units: Number(orderObj.qty) || 1,
         total_material_cost: 0,
-        items_json: Object.assign({}, orderObj, { updated_at: new Date().toISOString() }),
+        items_json: Object.assign({}, orderObj, { updated_at: orderObj.updated_at || new Date().toISOString() }),
         imported_by: orderObj.source_channel || 'LINE_PDF',
         notes: orderObj.order_id || '',
         updated_at: new Date().toISOString()
@@ -714,6 +719,9 @@ ${fabricRef}
         customUrl,
         customKey
       );
+      if (!res.ok) {
+        console.error('saveOrderToCloud HTTP error:', res.status, await res.text());
+      }
       return res.ok;
     } catch (e) {
       console.warn('saveOrderToCloud error:', e);
@@ -729,11 +737,11 @@ ${fabricRef}
         batch_id: `QC_LSHAPE_ORD_${orderObj.id}`,
         batch_name: `${orderObj.customer_display || 'ลูกค้า'} | ${orderObj.fabric_code || ''} (${orderObj.corner || ''})`,
         source: 'QC_LSHAPE_ORDER',
-        status: orderObj.status || 'PENDING',
+        status: mapToDbBatchStatus(orderObj.status || 'PENDING'),
         total_skus: 1,
         total_units: Number(orderObj.qty) || 1,
         total_material_cost: 0,
-        items_json: Object.assign({}, orderObj, { updated_at: nowIso }),
+        items_json: Object.assign({}, orderObj, { updated_at: orderObj.updated_at || nowIso }),
         imported_by: orderObj.source_channel || 'LINE_PDF',
         notes: orderObj.order_id || '',
         updated_at: nowIso
@@ -749,6 +757,9 @@ ${fabricRef}
         customUrl,
         customKey
       );
+      if (!res.ok) {
+        console.error('saveOrdersBatchToCloud HTTP error:', res.status, await res.text());
+      }
       return res.ok;
     } catch (e) {
       console.warn('saveOrdersBatchToCloud error:', e);

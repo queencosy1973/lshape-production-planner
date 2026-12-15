@@ -102,22 +102,50 @@ async function syncFromCloud(isSilent = true) {
 
     const cloudOrders = await PlannerEngine.fetchOrdersFromCloud();
     if (Array.isArray(cloudOrders)) {
+      const cloudMap = new Map();
+      cloudOrders.forEach(co => { if (co && co.id) cloudMap.set(co.id, co); });
+
       const mergedMap = new Map();
-      // Keep local orders first, then merge cloud by latest updated_at
-      STATE.orders.forEach(o => { if (o && o.id) mergedMap.set(o.id, o); });
+      const localNewerToPush = [];
+
+      // Merge local & cloud: keep whichever has newer updated_at; push newer local approvals/edits up to Cloud!
+      STATE.orders.forEach(loc => {
+        if (!loc || !loc.id) return;
+        const co = cloudMap.get(loc.id);
+        if (!co) {
+          mergedMap.set(loc.id, loc);
+          localNewerToPush.push(loc);
+        } else {
+          const locTime = loc.updated_at || '';
+          const coTime = co.updated_at || '';
+          const locHasUnsyncedApproval = loc.status !== 'PENDING' && co.status === 'PENDING';
+          if (locTime > coTime || locHasUnsyncedApproval) {
+            mergedMap.set(loc.id, loc);
+            localNewerToPush.push(loc);
+          } else {
+            mergedMap.set(loc.id, co);
+          }
+        }
+      });
+
+      // Add any cloud orders not yet in local
       cloudOrders.forEach(co => {
-        if (!co || !co.id) return;
-        const loc = mergedMap.get(co.id);
-        if (!loc || (co.updated_at || '') >= (loc.updated_at || '')) {
+        if (co && co.id && !mergedMap.has(co.id)) {
           mergedMap.set(co.id, co);
         }
       });
+
       STATE.orders = Array.from(mergedMap.values()).sort((a, b) => {
         if (a.sort_order !== undefined && b.sort_order !== undefined && a.sort_order !== b.sort_order) {
           return a.sort_order - b.sort_order;
         }
         return (b.created_at || '').localeCompare(a.created_at || '');
       });
+
+      // Auto-push any unsynced local approvals/edits up to Supabase Cloud!
+      if (localNewerToPush.length > 0) {
+        PlannerEngine.saveOrdersBatchToCloud(localNewerToPush).catch(() => {});
+      }
     }
 
     saveLocalState();
