@@ -80,7 +80,7 @@
     {
       code: '337-14 ฮอลแลนด์เขียว',
       group: 'ฮอลแลนด์',
-      aliases: ['337-14', 'mj337-14', 'ฮอลแลนด์เขียว', 'ผ้าฮอลแลนด์เขียว', 'กำมะหยี่เขียว', 'สีเขียว']
+      aliases: ['337-14', 'mj337-14', 'ฮอลแลนด์เขียว', 'ผ้าฮอลแลนด์เขียว', 'กำมะหยี่เขียว']
     },
     {
       code: '337-22 ฮอลแลนด์โรสโกลด์',
@@ -101,6 +101,27 @@
       code: '337-31 ฮอลแลนด์น้ำเงิน',
       group: 'ฮอลแลนด์',
       aliases: ['337-31', 'mj337-31', 'ฮอลแลนด์น้ำเงิน', 'ผ้าฮอลแลนด์น้ำเงิน', 'กำมะหยี่น้ำเงิน', 'สีน้ำเงิน']
+    },
+    // ผ้าลูกฟูก (MJ356)
+    {
+      code: 'MJ356-1a ลูกฟูกครีม',
+      group: 'ลูกฟูก',
+      aliases: ['mj356-1a', '356-1a', 'ลูกฟูกครีม', 'ผ้าลูกฟูก ครีม', 'ผ้าลูกฟูกครีม']
+    },
+    {
+      code: 'MJ356-2a ลูกฟูกเขียว',
+      group: 'ลูกฟูก',
+      aliases: ['mj356-2a', '356-2a', 'ลูกฟูกเขียว', 'ผ้าลูกฟูก เขียว', 'ผ้าลูกฟูกเขียว']
+    },
+    {
+      code: 'MJ356-3a ลูกฟูกเทา',
+      group: 'ลูกฟูก',
+      aliases: ['mj356-3a', '356-3a', 'ลูกฟูกเทา', 'ผ้าลูกฟูก เทา', 'ผ้าลูกฟูกเทา']
+    },
+    {
+      code: 'MJ356-4a ลูกฟูกน้ำตาล',
+      group: 'ลูกฟูก',
+      aliases: ['mj356-4a', '356-4a', 'ลูกฟูกน้ำตาล', 'ผ้าลูกฟูก น้ำตาล', 'ผ้าลูกฟูกน้ำตาล']
     }
   ];
 
@@ -272,22 +293,77 @@
   // 2. FABRIC CODE MAPPER & L-SHAPE DETECTOR
   // ===========================================================================
 
+  function escapeRegex(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function hasExactCodeToken(textLower, tokenLower) {
+    if (!tokenLower || tokenLower.length < 4) return false;
+    // Strict boundary check so "pq002c-1" NEVER matches "pq002c-12", "pq002c-17", or "pq002c-19"!
+    const re = new RegExp(`(?<![a-z0-9])${escapeRegex(tokenLower)}(?![a-z0-9])`, 'i');
+    return re.test(textLower);
+  }
+
   function matchFabricCode(variantRaw, productName, customFabricList) {
     const list = Array.isArray(customFabricList) && customFabricList.length > 0
       ? customFabricList
       : DEFAULT_FABRIC_CODES;
     const raw = String(variantRaw || '').trim();
-    const combined = `${raw} ${String(productName || '')}`.toLowerCase();
+    const prod = String(productName || '').trim();
+    const combined = `${raw} ${prod}`.toLowerCase();
 
-    // 1. Direct code match (e.g. "736B-02", "PQ002C-12", "337-7")
-    for (const f of list) {
-      const codeToken = String(f.code || '').split(/\s+/)[0].toLowerCase();
-      if (codeToken && codeToken.length >= 4 && combined.includes(codeToken)) {
-        return f.code;
+    // 1. Direct code match — SORTED LONGEST FIRST + STRICT BOUNDARY CHECK!
+    // Prevents "pq002c-1" from ever hijacking "pq002c-12", "pq002c-17", "pq002c-19"
+    const codeEntries = list
+      .map(f => ({
+        code: f.code,
+        token: String(f.code || '').split(/\s+/)[0].toLowerCase()
+      }))
+      .filter(x => x.token.length >= 4)
+      .sort((a, b) => b.token.length - a.token.length);
+
+    for (const entry of codeEntries) {
+      if (hasExactCodeToken(combined, entry.token)) {
+        return entry.code;
       }
     }
 
-    // 2. Alias match (longest alias first for specificity)
+    // 2. Context-aware family + color disambiguation (ลูกฟูก / หนัง PVC / นาโน / ฮอลแลนด์)
+    const isCorduroy = combined.includes('ลูกฟูก') || combined.includes('mncf') || combined.includes('mj356');
+    const isLeather = combined.includes('หนัง') || combined.includes('pvc') || combined.includes('พีวีซี') || combined.includes('เรียบ') || combined.includes('pq002');
+    const isNano = combined.includes('นาโน') || combined.includes('mnn') || combined.includes('736b');
+    const isHolland = combined.includes('ฮอลแลนด์') || combined.includes('mnh') || combined.includes('กำมะหยี่') || combined.includes('337');
+
+    if (isCorduroy) {
+      if (combined.includes('ครีม')) return 'MJ356-1a ลูกฟูกครีม';
+      if (combined.includes('เขียว')) return 'MJ356-2a ลูกฟูกเขียว';
+      if (combined.includes('เทา')) return 'MJ356-3a ลูกฟูกเทา';
+      if (combined.includes('น้ำตาล')) return 'MJ356-4a ลูกฟูกน้ำตาล';
+    }
+    if (isLeather) {
+      if (combined.includes('น้ำตาล')) return 'PQ002C-12 หนังน้ำตาล';
+      if (combined.includes('ดำ')) return 'PQ002C-17 หนังดำ';
+      if (combined.includes('มอคค่า')) return 'PQ002C-48 หนังมอคค่า';
+      if (combined.includes('เทา')) return 'PQ002C-46 หนังเทา';
+      if (combined.includes('ครีม')) return 'PQ002C-6 หนังครีม';
+      if (combined.includes('ชา')) return 'PQ002C-19 หนังชา';
+      if (combined.includes('ขาว')) return 'PQ002C-1 หนังขาว';
+    }
+    if (isNano) {
+      if (combined.includes('น้ำตาลทอง') || combined.includes('น้ำตาล')) return '736B-01 นาโนน้ำตาลทอง';
+      if (combined.includes('เทาเข้ม')) return '736B-02 นาโนเทาเข้ม';
+      if (combined.includes('ฟ้าเทา') || combined.includes('ฟ้า')) return '736B-04 นาโนฟ้าเทา';
+    }
+    if (isHolland) {
+      if (combined.includes('น้ำตาล')) return '337-7 ฮอลแลนด์น้ำตาล';
+      if (combined.includes('เขียว')) return '337-14 ฮอลแลนด์เขียว';
+      if (combined.includes('โรสโกลด์')) return '337-22 ฮอลแลนด์โรสโกลด์';
+      if (combined.includes('แดง')) return '337-23 ฮอลแลนด์แดงมะเหมี่ยว';
+      if (combined.includes('เทา')) return '337-29 ฮอลแลนด์เทา';
+      if (combined.includes('น้ำเงิน')) return '337-31 ฮอลแลนด์น้ำเงิน';
+    }
+
+    // 3. Alias match (longest alias first; alphanumeric code aliases use strict boundary)
     const allPairs = [];
     for (const f of list) {
       const aliases = Array.isArray(f.aliases) ? f.aliases : [];
@@ -300,12 +376,15 @@
     allPairs.sort((a, b) => b.alias.length - a.alias.length);
 
     for (const pair of allPairs) {
-      if (combined.includes(pair.alias)) {
+      const isAsciiCode = /^[a-z0-9\-]+$/.test(pair.alias);
+      if (isAsciiCode) {
+        if (hasExactCodeToken(combined, pair.alias)) return pair.code;
+      } else if (combined.includes(pair.alias)) {
         return pair.code;
       }
     }
 
-    // 3. Fallback: keep clean variant text
+    // 4. Fallback: keep clean variant text
     return raw || '-';
   }
 
