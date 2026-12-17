@@ -171,6 +171,7 @@ module.exports = async function handler(req, res) {
           ? 'application/pdf'
           : (contentRes.headers.get('content-type') || 'image/jpeg');
         const arrayBuf = await contentRes.arrayBuffer();
+        const fileSizeKB = Math.round(arrayBuf.byteLength / 1024);
         const base64Data = Buffer.from(arrayBuf).toString('base64');
         const sourceFileName = isPdfFile ? (msg.fileName || 'label.pdf') : `LINE_Image_${msg.id}.jpg`;
 
@@ -193,7 +194,7 @@ module.exports = async function handler(req, res) {
           await replyToLine(
             replyToken,
             lineAccessToken,
-            `⚠️ อ่านข้อมูลจากไฟล์ "${sourceFileName}" ไม่พบรายการออเดอร์${ocrError ? ` (${ocrError.message.slice(0, 120)})` : ''}\nสามารถลองอัปโหลดซ้ำบนหน้าเว็บได้ที่: ${APP_URL}`,
+            `⚠️ อ่านข้อมูลจากไฟล์ "${sourceFileName}" (${fileSizeKB} KB) ไม่สำเร็จ${ocrError ? `\nสาเหตุ: ${ocrError.message.slice(0, 160)}` : ''}\n💡 หากไฟล์มีหลายสิบหน้า แนะนำให้อัปโหลดไฟล์ PDF นี้โดยตรงบนหน้าเว็บ (รองรับไฟล์ใหญ่ไม่ติดเวลาหมดอายุ LINE):\n${APP_URL}`,
             cloudCfg
           );
           continue;

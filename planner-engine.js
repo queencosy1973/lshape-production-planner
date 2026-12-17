@@ -595,16 +595,25 @@ ${fabricRef}
     const modelsToTry = Array.from(new Set([
       preferredModel || DEFAULT_GEMINI_MODEL,
       'gemini-flash-latest',
-      'gemini-2.5-flash',
-      'gemini-2.0-flash'
+      'gemini-flash-lite-latest'
     ].filter(Boolean)));
 
     const promptText = buildPdfLabelPrompt(customFabrics);
     let lastError = null;
 
     for (const model of modelsToTry) {
+      let timer = null;
       try {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const generationConfig = {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+          maxOutputTokens: 65536
+        };
+        if (model.includes('latest') || model.includes('2.5') || model.includes('3')) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+
         const body = {
           contents: [
             {
@@ -619,17 +628,22 @@ ${fabricRef}
               ]
             }
           ],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json'
-          }
+          generationConfig
         };
+
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        if (controller) {
+          timer = setTimeout(() => controller.abort(), 45000);
+        }
 
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
+          body: JSON.stringify(body),
+          signal: controller ? controller.signal : undefined
         });
+
+        if (timer) clearTimeout(timer);
 
         if (!res.ok) {
           const errText = await res.text();
@@ -645,7 +659,19 @@ ${fabricRef}
         }
 
         const cleanedJson = textOut.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-        const parsed = JSON.parse(cleanedJson);
+        let parsed;
+        try {
+          parsed = JSON.parse(cleanedJson);
+        } catch (parseErr) {
+          // Graceful recovery if a huge 50+ page PDF clipped near the final token
+          const lastObjEnd = cleanedJson.lastIndexOf('}');
+          if (lastObjEnd > 20 && cleanedJson.includes('"orders"')) {
+            const repaired = cleanedJson.slice(0, lastObjEnd + 1) + ']}';
+            parsed = JSON.parse(repaired);
+          } else {
+            throw parseErr;
+          }
+        }
         const rawOrders = Array.isArray(parsed)
           ? parsed
           : (Array.isArray(parsed.orders) ? parsed.orders : []);
@@ -666,11 +692,14 @@ ${fabricRef}
 
         return {
           model,
-          total_pages_detected: parsed.total_pages_detected || 1,
+          total_pages_detected: parsed.total_pages_detected || deduped.length || 1,
           orders: deduped
         };
       } catch (err) {
-        lastError = err;
+        if (timer) clearTimeout(timer);
+        lastError = err.name === 'AbortError'
+          ? new Error(`ไฟล์มีขนาดใหญ่/หลายหน้า AI ใช้เวลาอ่านเกิน 45 วินาที (${model})`)
+          : err;
       }
     }
 
