@@ -236,6 +236,8 @@ module.exports = async function handler(req, res) {
           const base64Data = Buffer.from(arrayBuf).toString('base64');
 
           let extractedOrders = [];
+          let totalPagesDetected = 0;
+          let chunkWarnings = [];
           let ocrError = null;
           try {
             const result = await PlannerEngine.extractOrdersFromPdfWithGemini(
@@ -246,6 +248,8 @@ module.exports = async function handler(req, res) {
               customFabrics
             );
             extractedOrders = result.orders || [];
+            totalPagesDetected = result.total_pages_detected || 0;
+            chunkWarnings = Array.isArray(result.chunk_warnings) ? result.chunk_warnings : [];
           } catch (err) {
             ocrError = err;
           }
@@ -302,11 +306,13 @@ module.exports = async function handler(req, res) {
             previewLines.push(`... และอีก ${toSave.length - 8} รายการ`);
           }
 
+          const pageInfoStr = totalPagesDetected > 1 ? ` • ${totalPagesDetected} หน้า` : '';
           const replyLines = [
-            `📄 อ่านไฟล์ "${sourceFileName}" (${fileSizeKB} KB) เข้าคิวรออนุมัติแล้ว!`,
+            `📄 อ่านไฟล์ "${sourceFileName}" (${fileSizeKB} KB${pageInfoStr}) เข้าคิวรออนุมัติแล้ว!`,
             `━━━━━━━━━━━━━━`,
             `✅ เพิ่มเข้าคิวใหม่: ${toSave.length} ออเดอร์ (🛋️ ตัวแอล ${lshapeCount} | 📦 รุ่นอื่น ${otherCount})`,
             skippedDuplicates > 0 ? `ℹ️ ข้ามรายการซ้ำที่มีอยู่แล้ว: ${skippedDuplicates} ออเดอร์` : null,
+            chunkWarnings.length > 0 ? `⚠️ แจ้งเตือนบางช่วงหน้าอ่านไม่สมบูรณ์: ${chunkWarnings.join(' ; ').slice(0, 180)}` : null,
             ...previewLines,
             `━━━━━━━━━━━━━━`,
             `⏳ กดเลือกอนุมัติ & ส่งออก Excel ได้ที่:`,

@@ -1,0 +1,9 @@
+{
+  "name": "lshape-production-planner",
+  "version": "1.0.0",
+  "description": "QueenCosy L-Shape Sofa Production Planner - AI PDF Label OCR & Excel Export",
+  "private": true,
+  "dependencies": {
+    "pdf-lib": "^1.17.1"
+  }
+}

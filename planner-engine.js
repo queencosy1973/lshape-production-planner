@@ -583,23 +583,54 @@ ${fabricRef}
     };
   }
 
-  async function extractOrdersFromPdfWithGemini(base64Data, mimeType, apiKey, preferredModel, customFabrics) {
-    if (!apiKey) {
-      throw new Error('ไม่พบ Gemini API Key');
+  async function splitPdfBase64IntoChunks(cleanBase64, pagesPerChunk = 10) {
+    try {
+      let PDFLibRef = null;
+      if (typeof module === 'object' && module.exports) {
+        PDFLibRef = require('pdf-lib');
+      } else if (typeof window !== 'undefined' && window.PDFLib) {
+        PDFLibRef = window.PDFLib;
+      }
+      if (!PDFLibRef || !PDFLibRef.PDFDocument) {
+        return { totalPages: 0, chunks: [{ base64: cleanBase64, label: 'all' }] };
+      }
+
+      const rawBytes = typeof Buffer !== 'undefined'
+        ? Buffer.from(cleanBase64, 'base64')
+        : Uint8Array.from(atob(cleanBase64), c => c.charCodeAt(0));
+
+      const srcDoc = await PDFLibRef.PDFDocument.load(rawBytes, { ignoreEncryption: true });
+      const totalPages = srcDoc.getPageCount();
+      if (totalPages <= pagesPerChunk) {
+        return { totalPages, chunks: [{ base64: cleanBase64, label: `หน้า 1-${totalPages}` }] };
+      }
+
+      const chunks = [];
+      for (let start = 0; start < totalPages; start += pagesPerChunk) {
+        const end = Math.min(totalPages, start + pagesPerChunk);
+        const subDoc = await PDFLibRef.PDFDocument.create();
+        const indices = [];
+        for (let p = start; p < end; p++) indices.push(p);
+        const copiedPages = await subDoc.copyPages(srcDoc, indices);
+        copiedPages.forEach(pg => subDoc.addPage(pg));
+        const subBytes = await subDoc.save();
+        const subBase64 = typeof Buffer !== 'undefined'
+          ? Buffer.from(subBytes).toString('base64')
+          : btoa(Array.from(subBytes, b => String.fromCharCode(b)).join(''));
+        chunks.push({
+          base64: subBase64,
+          label: `หน้า ${start + 1}-${end}`
+        });
+      }
+      return { totalPages, chunks };
+    } catch (splitErr) {
+      console.warn('PDF chunk split fallback to single file:', splitErr?.message || splitErr);
+      return { totalPages: 0, chunks: [{ base64: cleanBase64, label: 'all' }] };
     }
+  }
 
-    const cleanBase64 = String(base64Data || '').includes(',')
-      ? String(base64Data).split(',')[1]
-      : String(base64Data || '');
-
-    const modelsToTry = Array.from(new Set([
-      preferredModel || DEFAULT_GEMINI_MODEL,
-      'gemini-flash-latest',
-      'gemini-flash-lite-latest'
-    ].filter(Boolean)));
-
-    const promptText = buildPdfLabelPrompt(customFabrics);
-    let lastError = null;
+  async function extractSingleChunkWithGemini(cleanBase64, mimeType, apiKey, modelsToTry, promptText) {
+    const attemptErrors = [];
 
     for (const model of modelsToTry) {
       let timer = null;
@@ -610,7 +641,8 @@ ${fabricRef}
           responseMimeType: 'application/json',
           maxOutputTokens: 65536
         };
-        if (model.includes('latest') || model.includes('2.5') || model.includes('3')) {
+        // Only attach thinkingConfig on non-lite models (gemini-flash-lite-latest rejects thinkingConfig with HTTP 400!)
+        if (!model.includes('lite') && (model.includes('latest') || model.includes('2.5') || model.includes('3'))) {
           generationConfig.thinkingConfig = { thinkingBudget: 0 };
         }
 
@@ -633,7 +665,7 @@ ${fabricRef}
 
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         if (controller) {
-          timer = setTimeout(() => controller.abort(), 45000);
+          timer = setTimeout(() => controller.abort(), 35000);
         }
 
         const res = await fetch(endpoint, {
@@ -647,14 +679,14 @@ ${fabricRef}
 
         if (!res.ok) {
           const errText = await res.text();
-          lastError = new Error(`Gemini (${model}) HTTP ${res.status}: ${errText.slice(0, 180)}`);
+          attemptErrors.push(`${model}: HTTP ${res.status} ${errText.slice(0, 120)}`);
           continue;
         }
 
         const data = await res.json();
         const textOut = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         if (!textOut) {
-          lastError = new Error(`Gemini (${model}) returned empty output`);
+          attemptErrors.push(`${model}: ตอบกลับค่าว่าง`);
           continue;
         }
 
@@ -663,7 +695,6 @@ ${fabricRef}
         try {
           parsed = JSON.parse(cleanedJson);
         } catch (parseErr) {
-          // Graceful recovery if a huge 50+ page PDF clipped near the final token
           const lastObjEnd = cleanedJson.lastIndexOf('}');
           if (lastObjEnd > 20 && cleanedJson.includes('"orders"')) {
             const repaired = cleanedJson.slice(0, lastObjEnd + 1) + ']}';
@@ -676,34 +707,94 @@ ${fabricRef}
           ? parsed
           : (Array.isArray(parsed.orders) ? parsed.orders : []);
 
-        // Deduplicate same order_id + variant within the same PDF (e.g. label page + packing list page)
-        const deduped = [];
-        const seenKeys = new Set();
-        for (const item of rawOrders) {
-          const norm = normalizeExtractedOrder(item, {}, customFabrics);
-          const key = norm.order_id
-            ? `${norm.order_id}_${norm.variant_raw}_${norm.corner}`.toLowerCase()
-            : `${norm.customer_display}_${norm.fabric_code}_${deduped.length}`.toLowerCase();
-          if (!seenKeys.has(key)) {
-            seenKeys.add(key);
-            deduped.push(norm);
-          }
-        }
-
-        return {
-          model,
-          total_pages_detected: parsed.total_pages_detected || deduped.length || 1,
-          orders: deduped
-        };
+        return { model, rawOrders, pagesDetected: parsed.total_pages_detected || 1 };
       } catch (err) {
         if (timer) clearTimeout(timer);
-        lastError = err.name === 'AbortError'
-          ? new Error(`ไฟล์มีขนาดใหญ่/หลายหน้า AI ใช้เวลาอ่านเกิน 45 วินาที (${model})`)
-          : err;
+        const msg = err.name === 'AbortError'
+          ? `${model}: เกินเวลา 35 วินาที`
+          : `${model}: ${err.message || err}`;
+        attemptErrors.push(msg);
       }
     }
 
-    throw lastError || new Error('AI อ่านไฟล์ PDF ไม่สำเร็จ');
+    throw new Error(attemptErrors.join(' | ') || 'AI อ่านไฟล์ PDF ไม่สำเร็จ');
+  }
+
+  async function extractOrdersFromPdfWithGemini(base64Data, mimeType, apiKey, preferredModel, customFabrics) {
+    if (!apiKey) {
+      throw new Error('ไม่พบ Gemini API Key');
+    }
+
+    const cleanBase64 = String(base64Data || '').includes(',')
+      ? String(base64Data).split(',')[1]
+      : String(base64Data || '');
+
+    const modelsToTry = Array.from(new Set([
+      preferredModel || DEFAULT_GEMINI_MODEL,
+      'gemini-flash-latest',
+      'gemini-flash-lite-latest'
+    ].filter(Boolean)));
+
+    const promptText = buildPdfLabelPrompt(customFabrics);
+    const isPdf = !mimeType || String(mimeType).toLowerCase().includes('pdf');
+
+    // Automatically split large multi-page PDFs (>10 pages) into 10-page chunks processed in parallel!
+    const { totalPages, chunks } = isPdf
+      ? await splitPdfBase64IntoChunks(cleanBase64, 10)
+      : { totalPages: 1, chunks: [{ base64: cleanBase64, label: 'รูปภาพ' }] };
+
+    const allRawOrders = [];
+    const chunkErrors = [];
+    let usedModel = modelsToTry[0];
+
+    // Run chunks in parallel batches of up to 4 to stay blazing fast (~7-12s for 40 pages!)
+    const CONCURRENCY = 4;
+    for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+      const batch = chunks.slice(i, i + CONCURRENCY);
+      const settled = await Promise.allSettled(
+        batch.map(ch =>
+          extractSingleChunkWithGemini(ch.base64, mimeType, apiKey, modelsToTry, promptText)
+            .then(res => ({ label: ch.label, res }))
+            .catch(err => Promise.reject({ label: ch.label, err }))
+        )
+      );
+      for (const s of settled) {
+        if (s.status === 'fulfilled') {
+          usedModel = s.value.res.model || usedModel;
+          allRawOrders.push(...(s.value.res.rawOrders || []));
+        } else {
+          const lbl = s.reason?.label || '';
+          const em = s.reason?.err?.message || String(s.reason?.err || s.reason);
+          chunkErrors.push(`${lbl}: ${em}`);
+        }
+      }
+    }
+
+    if (allRawOrders.length === 0 && chunkErrors.length > 0) {
+      throw new Error(chunkErrors.join(' || '));
+    }
+
+    // Deduplicate same order_id + variant across pages/chunks (e.g. label page + packing list page)
+    const deduped = [];
+    const seenKeys = new Set();
+    for (const item of allRawOrders) {
+      const norm = normalizeExtractedOrder(item, {}, customFabrics);
+      const key = norm.order_id
+        ? `${norm.order_id}_${norm.variant_raw}_${norm.corner}`.toLowerCase()
+        : `${norm.customer_display}_${norm.fabric_code}_${deduped.length}`.toLowerCase();
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        deduped.push(norm);
+      }
+    }
+
+    return {
+      model: usedModel,
+      total_pages_detected: totalPages || deduped.length || 1,
+      chunks_count: chunks.length,
+      chunk_warnings: chunkErrors,
+      orders: deduped
+    };
   }
 
   // ===========================================================================
